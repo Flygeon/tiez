@@ -68,7 +68,7 @@ npm run dev:preview  # 设计预览（:5199）
 npm run check        # 设计系统遵守检测，退出码 0 = 通过
 npm run check:json   # 机器可读输出
 npm run typecheck    # 所有 workspace 一起
-npm test             # 全量集成测试（需 PostgreSQL 且已跑迁移）
+npm test             # 全量集成测试（需 PostgreSQL，且已跑迁移与 seed）
 
 npm run db:migrate   # 应用迁移（先建 pg_trgm 扩展，再跑 drizzle；可重复执行）
 npm run db:seed      # 灌开发数据（会清空业务表后重灌）
