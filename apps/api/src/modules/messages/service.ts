@@ -1,0 +1,145 @@
+import { forbidden, notFound, validationFailed } from "../../lib/errors.ts";
+import type { SessionUser } from "../../lib/session.ts";
+import {
+  blockUser,
+  findUserByHandleAnyStatus,
+  insertMessage,
+  isBlockedEitherWay,
+  listBlockedUsers,
+  listConversations,
+  listMessages,
+  markConversationRead,
+  unblockUser,
+  unreadMessageCount,
+} from "./repo.ts";
+
+/**
+ * 私信的业务逻辑。
+ *
+ * 三条边界，都在这里而不是路由里：
+ *   1. 不能给自己发（否则「未读」永远清不掉，角标会一直亮着）；
+ *   2. 屏蔽是双向的：只要任一方向存在屏蔽，两个人都发不出；
+ *   3. 打开对话即已读 —— 已读是「看到了」这一事实，不该再要一次点击。
+ */
+
+const MESSAGE_MAX_LENGTH = 2000;
+const MESSAGE_PAGE_LIMIT = 100;
+
+export interface ConversationItem {
+  peer: { handle: string; displayName: string };
+  lastMessage: { body: string; createdAt: string; mine: boolean };
+  unread: number;
+}
+
+export interface MessageItem {
+  id: string;
+  body: string;
+  mine: boolean;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export interface BlockedUserItem {
+  id: string;
+  handle: string;
+  displayName: string;
+  createdAt: string;
+}
+
+export async function getConversations(user: SessionUser): Promise<{ conversations: ConversationItem[] }> {
+  const rows = await listConversations(user.id);
+  return {
+    conversations: rows.map((row) => ({
+      peer: { handle: row.handle, displayName: row.displayName },
+      lastMessage: { body: row.lastBody, createdAt: row.lastAt.toISOString(), mine: row.lastMine },
+      unread: row.unread,
+    })),
+  };
+}
+
+/*** 找一个人。已注销的账号不接受新私信，但对话历史仍然打不开 —— 与「不存在」同一个回答。
+ * 分开说会泄露「这个号曾经存在」，而对方已经注销，这个信息没有用处。
+ */
+async function findPeer(handle: string) {
+  const peer = await findUserByHandleAnyStatus(handle);
+  if (!peer || peer.status === "deleted") throw notFound("成员不存在");
+  return peer;
+}
+
+export async function getConversation(
+  user: SessionUser,
+  handle: string,
+): Promise<{
+  peer: { handle: string; displayName: string };
+  messages: MessageItem[];
+  canSend: boolean;
+}> {
+  const peer = await findPeer(handle);
+  const messages = await listMessages(user.id, peer.id, MESSAGE_PAGE_LIMIT);
+  await markConversationRead(user.id, peer.id);
+
+  return {
+    peer: { handle: peer.handle, displayName: peer.displayName },
+    messages: messages.map((row) => ({
+      id: row.id,
+      body: row.body,
+      mine: row.mine,
+      readAt: row.readAt ? row.readAt.toISOString() : null,
+      createdAt: row.createdAt.toISOString(),
+    })),
+    canSend: !(await isBlockedEitherWay(user.id, peer.id)),
+  };
+}
+
+export async function sendMessage(
+  user: SessionUser,
+  handle: string,
+  body: string,
+): Promise<{ id: string; createdAt: string }> {
+  const text = body.trim();
+  if (text.length === 0) throw validationFailed("私信不能是空的", [{ field: "body", message: "写点什么再发" }]);
+  if (text.length > MESSAGE_MAX_LENGTH) {
+    throw validationFailed("私信最多 " + MESSAGE_MAX_LENGTH + " 个字符", [
+      { field: "body", message: "太长了" },
+    ]);
+  }
+
+  const peer = await findPeer(handle);
+  if (peer.id === user.id) throw validationFailed("不能给自己发私信");
+  if (await isBlockedEitherWay(user.id, peer.id)) {
+    // 两个方向同一句话：说清「谁屏蔽了谁」等于把屏蔽这件事告诉被屏蔽的人。
+    throw forbidden("你们之间暂时无法发送私信");
+  }
+
+  const row = await insertMessage({ senderId: user.id, recipientId: peer.id, body: text });
+  return { id: row.id, createdAt: row.createdAt.toISOString() };
+}
+
+export async function getUnreadMessages(user: SessionUser): Promise<{ unread: number }> {
+  return { unread: await unreadMessageCount(user.id) };
+}
+
+export async function getBlocks(user: SessionUser): Promise<{ blocks: BlockedUserItem[] }> {
+  const rows = await listBlockedUsers(user.id);
+  return {
+    blocks: rows.map((row) => ({
+      id: row.id,
+      handle: row.handle,
+      displayName: row.displayName,
+      createdAt: row.createdAt.toISOString(),
+    })),
+  };
+}
+
+export async function blockPeer(user: SessionUser, handle: string): Promise<{ blocked: true }> {
+  const peer = await findPeer(handle);
+  if (peer.id === user.id) throw validationFailed("不能屏蔽自己");
+  await blockUser(user.id, peer.id);
+  return { blocked: true };
+}
+
+export async function unblockPeer(user: SessionUser, handle: string): Promise<{ blocked: false }> {
+  const peer = await findPeer(handle);
+  await unblockUser(user.id, peer.id);
+  return { blocked: false };
+}

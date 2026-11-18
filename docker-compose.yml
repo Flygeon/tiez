@@ -1,0 +1,22 @@
+# 仅用于本地开发：口令弱、端口对外暴露。生产请换成自己的数据库实例并改掉默认口令。
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: tiez-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: tiez
+      POSTGRES_PASSWORD: tiez
+      POSTGRES_DB: tiez
+    ports:
+      - "5432:5432"
+    volumes:
+      - tiez-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tiez -d tiez"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  tiez-postgres-data:

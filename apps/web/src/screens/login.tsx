@@ -1,0 +1,286 @@
+import { useState, type FormEvent } from "react";
+import {
+  Banner,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Field,
+  FieldError,
+  FieldLabel,
+  Input,
+  Spinner,
+} from "@flygeon/design-system";
+import { useLocation } from "preact-iso";
+import { ApiError } from "@/lib/api";
+import { useSession } from "@/features/auth/session";
+import { OAuthButtons } from "@/features/auth/oauth-buttons";
+import { PasskeyLoginButton } from "@/features/auth/passkey-login-button";
+import { usePublicConfig } from "@/features/search/queries";
+
+/**
+ * 登录与注册共用一屏。
+ *
+ * 不是懒 —— 两个表单的字段几乎不重叠，但它们共享同一件事：
+ * 「在这个站上证明你是谁」。分成两屏的结果是用户在两屏之间来回跳，
+ * 而每一屏都要自己处理「是不是填错了这边」。
+ *
+ * 错误处理分三类，因为用户的下一步动作完全不同：
+ *   fieldErrors → 改那个字段；整体 message → 重试；网络失败 → 检查网络。
+ *
+ * 这一屏不套外壳（spec 7.2）：登录时用户还没有身份，侧栏里的「我参与的」
+ * 「未读 12」都是空承诺；等他真的登录进来，外壳会自然出现。
+ */
+
+export interface LoginScreenProps {
+  /** preact-iso 把 /login 与 /register 映射到同一组件时用 route 区分。 */
+  mode?: "login" | "register";
+}
+
+export function LoginScreen({ mode = "login" }: LoginScreenProps) {
+  const { login, register } = useSession();
+  const { route, query } = useLocation();
+
+  /**
+   * 第三方登录失败时，服务端把人送回这里并带上原因（它没法在对方域名下
+   * 弹一条本站的提示）。映射成一句人话，认不出的码就不显示，
+   * 免得把内部错误标识糊到用户脸上。
+   */
+  const oauthErrorText =
+    query?.oauth_error === "no_email"
+      ? "这个第三方账号没有可用邮箱，无法登录"
+      : query?.oauth_error === "account_deleted"
+        ? "这个账号已被删除"
+        : query?.oauth_error === "oauth_failed"
+          ? "第三方登录没有完成，请重试"
+          : null;
+  const { data: config } = usePublicConfig();
+
+  // 注册方式由站点设置决定。没拿到配置时按「开放」处理：
+  // 猜成关闭会让刚部署完、还没读到配置的人以为这里不给注册。
+  const registrationMode = config?.registrationMode ?? "open";
+
+  const [identifier, setIdentifier] = useState("");
+  const [password, setPassword] = useState("");
+  const [handle, setHandle] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [email, setEmail] = useState("");
+  const [inviteCode, setInviteCode] = useState("");
+
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+
+  const isRegister = mode === "register";
+
+  /**
+   * 只有「关闭注册」才挡掉表单。「仅限邀请」不挡 —— 那种模式下用户是拿着
+   * 邀请码点进来的，把表单藏起来他就没地方填码。
+   */
+  const blocked = isRegister && registrationMode === "closed";
+
+  function errorOf(field: string): string | undefined {
+    return fieldErrors[field];
+  }
+
+  // FormEvent 是 React 类型（运行时是原生 submit 事件）：JSX 类型统一走 React，
+  // 这样设计系统的 onSubmit 签名与应用层写的一致。
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSubmitting(true);
+    setFormError(null);
+    setFieldErrors({});
+
+    try {
+      if (isRegister) {
+        await register({
+          handle,
+          displayName,
+          email,
+          password,
+          ...(inviteCode.trim() ? { inviteCode: inviteCode.trim() } : {}),
+        });
+      } else {
+        await login(identifier, password);
+      }
+      // 登录后回到首页。不用 history.back() —— 用户可能是直接打开 /login 的，
+      // 那时上一页是外部站点。
+      route("/");
+    } catch (error) {
+      if (error instanceof ApiError) {
+        if (error.fieldErrors.length > 0) {
+          const next: Record<string, string> = {};
+          for (const item of error.fieldErrors) next[item.field] = item.message;
+          setFieldErrors(next);
+        }
+        // 字段错误已经逐条显示在输入框下面了，顶部再重复一遍是噪音。
+        setFormError(error.fieldErrors.length > 0 ? null : error.message);
+      } else {
+        setFormError("网络请求失败，请检查连接后重试");
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="flex min-h-dvh items-center justify-center bg-background px-4 md:px-6 py-16 text-foreground">
+      <div className="w-full max-w-md">
+        <Card>
+          <CardHeader>
+            <CardTitle>{isRegister ? "注册" : "登录"}</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {blocked ? (
+              <Banner
+                variant="info"
+                title={registrationMode === "closed" ? "本站已关闭注册" : "本站目前仅限邀请注册"}
+              />
+            ) : (
+              <form onSubmit={onSubmit} className="space-y-4" noValidate>
+              {oauthErrorText ? (
+                <Banner variant="destructive" title="没能完成">
+                  {oauthErrorText}
+                </Banner>
+              ) : null}
+
+              {formError ? (
+                <Banner variant="destructive" title="没能完成">
+                  {formError}
+                </Banner>
+              ) : null}
+
+              {isRegister ? (
+                <>
+                  <Field>
+                    <FieldLabel htmlFor="handle">用户名</FieldLabel>
+                    <Input
+                      id="handle"
+                      name="handle"
+                      value={handle}
+                      autoComplete="username"
+                      placeholder="会出现在你的主页地址里"
+                      onInput={(event) => setHandle((event.target as HTMLInputElement).value)}
+                    />
+                    {errorOf("handle") ? <FieldError>{errorOf("handle")}</FieldError> : null}
+                  </Field>
+
+                  <Field>
+                    <FieldLabel htmlFor="displayName">显示名</FieldLabel>
+                    <Input
+                      id="displayName"
+                      name="displayName"
+                      value={displayName}
+                      autoComplete="nickname"
+                      onInput={(event) => setDisplayName((event.target as HTMLInputElement).value)}
+                    />
+                    {errorOf("displayName") ? (
+                      <FieldError>{errorOf("displayName")}</FieldError>
+                    ) : null}
+                  </Field>
+
+                  <Field>
+                    <FieldLabel htmlFor="email">邮箱</FieldLabel>
+                    <Input
+                      id="email"
+                      name="email"
+                      type="email"
+                      value={email}
+                      autoComplete="email"
+                      onInput={(event) => setEmail((event.target as HTMLInputElement).value)}
+                    />
+                    {errorOf("email") ? <FieldError>{errorOf("email")}</FieldError> : null}
+                  </Field>
+
+                  {registrationMode === "invitation" ? (
+                    <Field>
+                      <FieldLabel htmlFor="inviteCode">邀请码</FieldLabel>
+                      <Input
+                        id="inviteCode"
+                        name="inviteCode"
+                        value={inviteCode}
+                        autoComplete="off"
+                        onInput={(event) =>
+                          setInviteCode((event.target as HTMLInputElement).value)
+                        }
+                      />
+                      {errorOf("inviteCode") ? (
+                        <FieldError>{errorOf("inviteCode")}</FieldError>
+                      ) : null}
+                    </Field>
+                  ) : null}
+                </>
+              ) : (
+                <Field>
+                  <FieldLabel htmlFor="identifier">用户名或邮箱</FieldLabel>
+                  <Input
+                    id="identifier"
+                    name="identifier"
+                    value={identifier}
+                    autoComplete="username"
+                    onInput={(event) =>
+                      setIdentifier((event.target as HTMLInputElement).value)
+                    }
+                  />
+                  {errorOf("identifier") ? (
+                    <FieldError>{errorOf("identifier")}</FieldError>
+                  ) : null}
+                </Field>
+              )}
+
+              <Field>
+                <FieldLabel htmlFor="password">密码</FieldLabel>
+                <Input
+                  id="password"
+                  name="password"
+                  type="password"
+                  value={password}
+                  autoComplete={isRegister ? "new-password" : "current-password"}
+                  onInput={(event) => setPassword((event.target as HTMLInputElement).value)}
+                />
+                {errorOf("password") ? <FieldError>{errorOf("password")}</FieldError> : null}
+              </Field>
+
+              <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                className="w-full"
+                disabled={submitting}
+              >
+                {submitting ? <Spinner className="size-4" /> : null}
+                {isRegister ? "创建账号" : "登录"}
+              </Button>
+              </form>
+            )}
+
+            {blocked ? null : (
+              <div className="mt-4 flex flex-col gap-3 border-t border-border pt-4">
+                <PasskeyLoginButton identifier={isRegister ? "" : identifier} />
+                <OAuthButtons />
+              </div>
+            )}
+
+            <p className="mt-4 text-center text-xs text-muted-foreground">
+              {isRegister ? (
+                <Button variant="link" size="xs" onClick={() => route("/login")}>
+                  已经有账号了，去登录
+                </Button>
+              ) : config?.passwordResetEnabled ? (
+                <Button variant="link" size="xs" onClick={() => route("/forgot-password")}>
+                  忘记密码
+                </Button>
+              ) : null}
+              {!isRegister && registrationMode !== "closed" ? (
+                <Button variant="link" size="xs" onClick={() => route("/register")}>
+                  还没有账号，去注册
+                </Button>
+              ) : null}
+            </p>
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}

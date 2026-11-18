@@ -1,0 +1,13 @@
+/* 应用层 CSS 越界：裸色值与 token 重定义。 */
+.legacy-card {
+  background: #ffffff;
+  border: 1px solid rgb(226 232 240);
+}
+
+:root {
+  --color-primary: oklch(0.62 0.19 259);
+  --spacing-gutter: 1.25rem;
+  --radius-card: 8px;
+  --shadow-raised: 0 2px 8px rgba(15, 23, 42, 0.2);
+  --text-lead: 1.125rem;
+}

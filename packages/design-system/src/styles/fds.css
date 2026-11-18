@@ -1,0 +1,991 @@
+@import "tailwindcss";
+
+/*
+ * Self-hosted JetBrains Mono (variable, 100–800). Ships with the package so
+ * every consumer gets identical code rendering without a CDN request.
+ * The family name registered by @fontsource-variable is "JetBrains Mono Variable".
+ */
+@import "@fontsource-variable/jetbrains-mono/wght.css";
+
+/*
+ * Tailwind v4 runs automatic content detection from the *consuming app's*
+ * root. A package living in a sibling workspace folder is therefore invisible
+ * to it, and every utility used only inside the package (flex-col, min-w-0,
+ * shrink-0, aspect-[3/2], …) silently fails to generate — cards collapse into
+ * vertical slivers while the rest of the page looks fine.
+ *
+ * Declaring the package's own sources fixes it for every consumer, and keeps
+ * the guarantee that ships with the package rather than each app's config.
+ */
+@source "../**/*.{ts,tsx}";
+
+@custom-variant dark (&:is(.dark *));
+
+/* ============================================================
+   Motion keyframes — Sidebar shell
+   Kept here (not in @theme) because Tailwind v4 only emits @keyframes
+   for --animate-* variables that are actually referenced by a utility;
+   the sidebar uses raw animations with staggered per-item delays.
+   ============================================================ */
+@keyframes fds-sidebar-slide-in {
+  from { transform: translateX(-100%); opacity: 0; }
+  to   { transform: translateX(0);     opacity: 1; }
+}
+@keyframes fds-sidebar-item-in {
+  from { transform: translateX(-0.625rem); opacity: 0; }
+  to   { transform: translateX(0);         opacity: 1; }
+}
+@keyframes fds-sidebar-label-in {
+  from { transform: translateX(-0.375rem); opacity: 0; }
+  to   { transform: translateX(0);          opacity: 1; }
+}
+/* No translateY here: the bar is centred with Tailwind's -translate-y-1/2,
+   which in v4 emits the standalone `translate` property. That property is
+   applied *before* `transform`, so repeating translateY(-50%) in the keyframe
+   doubled the offset and pushed the bar out of the item. */
+@keyframes fds-sidebar-accent-in {
+  from { transform: scaleY(0); }
+  to   { transform: scaleY(1); }
+}
+@keyframes fds-sidebar-unread-in {
+  from { transform: scale(0); opacity: 0; }
+  to   { transform: scale(1); opacity: 1; }
+}
+
+/* ============================================================
+   Component entrance / exit
+   Declared next to the sidebar ones for the same reason: they are
+   consumed through --animate-* (see @theme), but keeping the raw
+   @keyframes here makes the easing/offsets auditable in one place.
+   ============================================================ */
+@keyframes fds-fade-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes fds-fade-out {
+  from { opacity: 1; }
+  to   { opacity: 0; }
+}
+/* Overlay panels: a hair of scale plus fade. 0.96 is enough to read as
+   "coming forward" without the text visibly reflowing.
+   
+   Animates `transform` on the panel itself, which owns no other transform:
+   Radix applies its positioning transform to the popper *wrapper*, and the
+   className lands on the panel inside it, so the two never collide. (A
+   standalone `scale` keyframe was measured against this and behaves
+   identically — no need to revisit. The jitter reported from dropdowns and
+   selects comes from the trigger squashing under `:active`, not from here.) */
+@keyframes fds-pop-in {
+  from { opacity: 0; transform: scale(0.96) translateY(2px); }
+  to   { opacity: 1; transform: scale(1) translateY(0); }
+}
+@keyframes fds-pop-out {
+  from { opacity: 1; transform: scale(1) translateY(0); }
+  to   { opacity: 0; transform: scale(0.96) translateY(2px); }
+}
+/* Toasts travel along the edge they are docked to. Both axes are variables so
+   one keyframe pair serves a bottom-right stack (--fds-enter-x) and a
+   top-center one (--fds-enter-y); the unset axis stays at 0. */
+@keyframes fds-toast-in {
+  from {
+    opacity: 0;
+    transform: translate(var(--fds-enter-x, 0), var(--fds-enter-y, 0)) scale(0.98);
+  }
+  to { opacity: 1; transform: translate(0, 0) scale(1); }
+}
+@keyframes fds-toast-out {
+  from { opacity: 1; transform: translate(0, 0) scale(1); }
+  to {
+    opacity: 0;
+    transform: translate(var(--fds-enter-x, 0), var(--fds-enter-y, 0)) scale(0.98);
+  }
+}
+/* Skeleton sweep. The gradient is darker than the base fill in light mode
+   and lighter in dark mode, so it reads as movement either way. */
+@keyframes fds-shimmer {
+  from { transform: translateX(-100%); }
+  to   { transform: translateX(100%); }
+}
+/* Indeterminate progress sweep. The bar is one third of the track, so the
+   100%/-100% pair used by the skeleton (whose element fills the container)
+   would only cover two thirds of the travel and snap back early. Translating
+   by three of its own widths moves it from just off one end to just off the
+   other, crossing the full track. */
+@keyframes fds-progress-sweep {
+  from { transform: translateX(-100%); }
+  to   { transform: translateX(300%); }
+}
+/* List/grid entrance. Small offset so a dense table does not look like it is
+   falling apart, paired with the expo ease so it settles rather than stops. */
+@keyframes fds-stagger-in {
+  from { opacity: 0; transform: translateY(0.375rem); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* ============================================================
+   Sidebar shell motion
+   Collapse state is read from <aside data-collapsed>, so these rules
+   need no JS and replay whenever a group reopens (display:none ->
+   visible restarts CSS animations). Only transform / opacity animate;
+   the shell width still transitions in the component so the main
+   content keeps being pushed aside.
+   ============================================================ */
+@layer components {
+  /* 1. Entrance — the whole shell slides in from the left. */
+  .fds-sidebar-shell {
+    animation: fds-sidebar-slide-in var(--duration-slow) var(--ease-out-expo) backwards;
+  }
+
+  /* 2. Stagger — items inside a group content list. */
+  .fds-sidebar-stagger > * {
+    animation: fds-sidebar-item-in var(--duration-slow) var(--ease-out-expo) backwards;
+  }
+  .fds-sidebar-stagger > *:nth-child(1)  { animation-delay:  80ms; }
+  .fds-sidebar-stagger > *:nth-child(2)  { animation-delay: 120ms; }
+  .fds-sidebar-stagger > *:nth-child(3)  { animation-delay: 160ms; }
+  .fds-sidebar-stagger > *:nth-child(4)  { animation-delay: 200ms; }
+  .fds-sidebar-stagger > *:nth-child(5)  { animation-delay: 240ms; }
+  .fds-sidebar-stagger > *:nth-child(6)  { animation-delay: 280ms; }
+  .fds-sidebar-stagger > *:nth-child(7)  { animation-delay: 320ms; }
+  .fds-sidebar-stagger > *:nth-child(8)  { animation-delay: 360ms; }
+  .fds-sidebar-stagger > *:nth-child(9)  { animation-delay: 400ms; }
+  .fds-sidebar-stagger > *:nth-child(10) { animation-delay: 440ms; }
+  .fds-sidebar-stagger > *:nth-child(11) { animation-delay: 480ms; }
+  .fds-sidebar-stagger > *:nth-child(n+12) { animation-delay: 520ms; }
+
+  /* 3. Labels — slide left and fade when the rail collapses. */
+  .fds-sidebar-label,
+  .fds-sidebar-brand {
+    transition:
+      transform var(--duration-base) var(--ease-out-quad),
+      opacity var(--duration-fast) linear;
+    transform: translateX(0);
+    opacity: 1;
+  }
+  [data-collapsed] .fds-sidebar-label,
+  [data-collapsed] .fds-sidebar-brand {
+    position: absolute;
+    transform: translateX(-0.625rem);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* 4. Toggle glyphs — cross-rotate between the two icons. */
+  .fds-sidebar-toggle-glyph {
+    transition:
+      transform var(--duration-base) var(--ease-out-quad),
+      opacity var(--duration-fast) linear;
+    transform: rotate(0deg) scale(1);
+    opacity: 1;
+  }
+  .fds-sidebar-toggle-glyph--off {
+    transform: rotate(90deg) scale(0.4);
+    opacity: 0;
+  }
+
+  /* 5. Active accent bar — grows from the vertical centre. */
+  .fds-sidebar-accent {
+    transform-origin: center;
+    animation: fds-sidebar-accent-in var(--duration-base) var(--ease-out-expo) backwards;
+  }
+
+  /* 6. Unread dot — pops into the corner in rail mode. */
+  [data-collapsed] .fds-sidebar-unread {
+    animation: fds-sidebar-unread-in var(--duration-slow) var(--ease-spring) backwards;
+  }
+
+  /* 7. Active highlight — one shared surface that slides between items.
+   *    Position/size are written inline by the root's measurement effect, so
+   *    switching items is a transition rather than a hard cut. The --ready
+   *    flag is added on the animation frame after mount to suppress the
+   *    initial flight from the top-left corner. */
+  .fds-sidebar-indicator {
+    transition:
+      transform var(--duration-base) var(--ease-out-expo),
+      width var(--duration-base) var(--ease-out-expo),
+      height var(--duration-base) var(--ease-out-expo),
+      opacity var(--duration-fast) linear;
+    will-change: transform, width, height;
+  }
+  .fds-sidebar-indicator:not(.fds-sidebar-indicator--ready) {
+    transition: none;
+  }
+
+  /* 8. Group labels: hairline rule in rail mode, gentle entrance expanded. */
+  .fds-sidebar-rule,
+  .fds-sidebar-group-label {
+    animation: fds-sidebar-label-in var(--duration-base) var(--ease-out-quad) backwards;
+  }
+
+  /* Respect the OS setting: no motion, but keep the collapsed end state. */
+  @media (prefers-reduced-motion: reduce) {
+    .fds-sidebar-shell,
+    .fds-sidebar-stagger > *,
+    .fds-sidebar-indicator,
+    .fds-sidebar-label,
+    .fds-sidebar-brand,
+    .fds-sidebar-toggle-glyph,
+    .fds-sidebar-accent,
+    [data-collapsed] .fds-sidebar-unread,
+    .fds-sidebar-rule,
+    .fds-sidebar-group-label {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
+}
+
+/* Thin scrollbars for dense shell regions (sidebar, long nav lists). */
+@utility scrollbar-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+  &::-webkit-scrollbar { width: 6px; height: 6px; }
+  &::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border-radius: var(--radius-full);
+  }
+}
+
+/* ============================================================
+   Interaction feel
+   Press feedback is the one dimension a static component gallery
+   cannot fake: a control that neither moves nor darkens under the
+   finger reads as a picture of a control. These two utilities keep
+   the motion identical everywhere instead of each component
+   inventing its own offset.
+   ============================================================ */
+
+/* Downward nudge for controls that sit ON a surface (buttons, menu rows).
+   Scale is deliberately tiny — at 0.97 a 32px control loses a whole pixel
+   of label rendering, which reads as blurry rather than pressed. */
+@utility press {
+  transition-property: transform, background-color, border-color, color, box-shadow;
+  transition-duration: var(--duration-fast);
+  transition-timing-function: var(--ease-out-quad);
+  &:active:not(:disabled):not([data-disabled]) {
+    transform: translateY(var(--press-shift)) scale(var(--press-scale));
+  }
+  /* A control that anchors a floating layer (menu / popover / select) keeps
+     its colour feedback but never transforms: the popper measures the
+     trigger's own rect, so a 3% squash both drags the label inside a wide
+     trigger and shifts the panel it just opened — the width of the jump
+     grows with the trigger, and on a full-width select it reads as a shake. */
+  &:is([aria-haspopup], [role="combobox"]):active:not(:disabled):not([data-disabled]) {
+    transform: none;
+  }
+}
+
+/* Same feedback for controls that sit IN a track or well and must not move
+   the layout: switch, checkbox, slider thumb, segmented item. */
+@utility press-flat {
+  transition-property: transform, background-color, border-color, color, box-shadow, opacity;
+  transition-duration: var(--duration-fast);
+  transition-timing-function: var(--ease-out-quad);
+  &:active:not(:disabled):not([data-disabled]) {
+    transform: scale(var(--press-scale));
+  }
+}
+
+/* Hover lift for surfaces that act as a whole link (cards, tiles). The
+   translate is half a pixel at every step so the shadow upgrade stays the
+   dominant cue — a big lift on a bordered card looks like a CSS accident. */
+@utility lift {
+  transition-property: transform, box-shadow, border-color, background-color;
+  transition-duration: var(--duration-base);
+  transition-timing-function: var(--ease-out-quad);
+  &:hover {
+    transform: translateY(calc(var(--lift-shift) * -1));
+    box-shadow: var(--shadow-lift);
+  }
+  &:active {
+    transform: translateY(0);
+    box-shadow: var(--shadow-2xs);
+  }
+}
+
+/* Staggered entrance for lists and grids. Children animate in sequence so a
+   populated view resolves top-down instead of all at once. Caps at 12 items;
+   past that the tail arrives together rather than dribbling for a second. */
+@layer components {
+  .fds-stagger > * {
+    animation: fds-stagger-in var(--duration-slow) var(--ease-out-expo) backwards;
+  }
+  .fds-stagger > :nth-child(1) { animation-delay: 0ms; }
+  .fds-stagger > :nth-child(2) { animation-delay: 40ms; }
+  .fds-stagger > :nth-child(3) { animation-delay: 80ms; }
+  .fds-stagger > :nth-child(4) { animation-delay: 120ms; }
+  .fds-stagger > :nth-child(5) { animation-delay: 160ms; }
+  .fds-stagger > :nth-child(6) { animation-delay: 200ms; }
+  .fds-stagger > :nth-child(7) { animation-delay: 240ms; }
+  .fds-stagger > :nth-child(8) { animation-delay: 280ms; }
+  .fds-stagger > :nth-child(9) { animation-delay: 320ms; }
+  .fds-stagger > :nth-child(10) { animation-delay: 360ms; }
+  .fds-stagger > :nth-child(11) { animation-delay: 400ms; }
+  .fds-stagger > :nth-child(n + 12) { animation-delay: 440ms; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .fds-stagger > * { animation: none !important; }
+  }
+}
+
+/* ============================================================
+   Flygeon Design System (FDS) — Tokens
+   Single source of truth for the brand. Components reference
+   *semantic* tokens only; primitives exist so semantic values
+   have somewhere to point. Colors use OKLCH for perceptually
+   even ramps across light and dark themes.
+   ============================================================ */
+
+@theme {
+  /* ---------- Typography ----------
+   * System UI stack, following the Discourse / LINUX DO approach.
+   * No Chinese font is named: system-ui lets each OS pick its own best
+   * native UI face (SF Pro + PingFang SC on macOS, Segoe UI + Microsoft
+   * YaHei on Windows 11, Roboto + Noto Sans CJK on Android/Linux).
+   * Serif keeps the same discipline — system fallbacks, no hard-coded CJK.
+   */
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    Roboto, Oxygen-Sans, Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
+  --font-serif: ui-serif, Georgia, Cambria, "Times New Roman", serif;
+  --font-mono: "JetBrains Mono Variable", Consolas, Monaco, monospace;
+  /* Discourse-compatible aliases for consumers migrating from that stack. */
+  --font-family: var(--font-sans);
+  --d-font-family--monospace: var(--font-mono);
+
+  /* Type scale — editor-grade: readable body, tight display */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-2xs--letter-spacing: 0.01em;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.125rem;
+  --text-xs--letter-spacing: 0.005em;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.375rem;
+  --text-sm--letter-spacing: 0;
+  --text-base: 0.9375rem;
+  --text-base--line-height: 1.625rem;
+  --text-base--letter-spacing: -0.003em;
+  --text-md: 1rem;
+  --text-md--line-height: 1.75rem;
+  --text-md--letter-spacing: -0.006em;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.875rem;
+  --text-lg--letter-spacing: -0.01em;
+  --text-xl: 1.3125rem;
+  --text-xl--line-height: 2rem;
+  --text-xl--letter-spacing: -0.014em;
+  --text-2xl: 1.5rem;
+  --text-2xl--line-height: 2.125rem;
+  --text-2xl--letter-spacing: -0.018em;
+  --text-3xl: 1.875rem;
+  --text-3xl--line-height: 2.5rem;
+  --text-3xl--letter-spacing: -0.022em;
+  --text-4xl: 2.375rem;
+  --text-4xl--line-height: 2.875rem;
+  --text-4xl--letter-spacing: -0.026em;
+
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+
+  /* ---------- Spacing (4px base, editor-tuned) ---------- */
+  --spacing: 0.25rem;
+  --spacing-0\.5: 0.125rem;
+  --spacing-18: 4.5rem;
+  --spacing-22: 5.5rem;
+
+  /* ---------- Radius ---------- */
+  /* Tight ramp — FDS reads precise and editorial, not rounded. */
+  --radius-xs: 0.125rem;
+  --radius-sm: 0.1875rem;
+  --radius-md: 0.25rem;
+  --radius-lg: 0.375rem;
+  --radius-xl: 0.5rem;
+  --radius-2xl: 0.75rem;
+  --radius-full: 9999px;
+
+  /* Pattern-level override: FDS cards are square-cornered. */
+  --radius-card: 0px;
+
+  /* ---------- Motion ---------- */
+  --ease-out-quad: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --duration-fast: 110ms;
+  --duration-base: 180ms;
+  --duration-slow: 320ms;
+
+  /* ---------- Interaction feel ----------
+   * Shared by the `press`, `press-flat` and `lift` utilities so every
+   * control in the system responds with the same magnitude. Tuned by feel
+   * on a 32px control: 1px is visible, 2px reads as a bug, and scale below
+   * 0.96 visibly softens the label. */
+  --press-shift: 1px;
+  --press-scale: 0.97;
+  --lift-shift: 2px;
+
+  /* ---------- Elevation (light) ---------- */
+  --shadow-2xs: 0 1px 2px -1px oklch(0.18 0.02 265 / 0.08);
+  --shadow-xs: 0 1px 2px 0 oklch(0.18 0.02 265 / 0.06),
+    0 1px 3px -1px oklch(0.18 0.02 265 / 0.08);
+  --shadow-sm: 0 1px 3px 0 oklch(0.18 0.02 265 / 0.07),
+    0 2px 6px -2px oklch(0.18 0.02 265 / 0.09);
+  --shadow-md: 0 2px 6px -1px oklch(0.18 0.02 265 / 0.08),
+    0 6px 16px -4px oklch(0.18 0.02 265 / 0.1);
+  --shadow-lg: 0 4px 12px -2px oklch(0.18 0.02 265 / 0.09),
+    0 12px 32px -8px oklch(0.18 0.02 265 / 0.14);
+  --shadow-xl: 0 8px 24px -4px oklch(0.18 0.02 265 / 0.1),
+    0 24px 56px -12px oklch(0.18 0.02 265 / 0.2);
+  /* Hover elevation for interactive surfaces. Sits between md and lg: high
+     enough to read as lifted, low enough that a grid of cards does not look
+     like it is floating away. */
+  --shadow-lift: 0 2px 8px -2px oklch(0.18 0.02 265 / 0.1),
+    0 8px 20px -6px oklch(0.18 0.02 265 / 0.12);
+
+  /* ---------- Semantic color aliases ---------- */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-surface: var(--surface);
+  --color-surface-muted: var(--surface-muted);
+  --color-surface-raised: var(--surface-raised);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-subtle: var(--primary-subtle);
+  /* Text-weight primary. --primary is tuned as a *fill*: white on it reads
+     well, but the same hue as text on a dark page is 4.04:1 and on its own
+     10% wash 4.13:1. Use this for links, active labels, token names. */
+  --color-primary-strong: var(--primary-strong);
+  /* Track of range controls (slider, progress). `surface-muted` reads as the
+     exact panel colour at 1.03–1.10:1, so the unfilled part of a track was
+     invisible: the blue fill looked like it floated with no extent. WCAG treats
+     a control's boundary as non-text UI, so this clears 3:1 against the panel:
+     3.11:1 light, 3.03:1 dark. */
+  --color-control-track: var(--control-track);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-subtle-foreground: var(--subtle-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-destructive-subtle: var(--destructive-subtle);
+  --color-success: var(--success);
+  --color-success-subtle: var(--success-subtle);
+  --color-warning: var(--warning);
+  --color-warning-subtle: var(--warning-subtle);
+  --color-info: var(--info);
+  --color-info-subtle: var(--info-subtle);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-selection: var(--selection);
+  --color-highlight: var(--highlight);
+  --color-code-bg: var(--code-bg);
+
+  /* ---------- Editor-specific tokens ---------- */
+  --color-editor-bg: var(--editor-bg);
+  --color-editor-foreground: var(--editor-foreground);
+  --color-editor-caret: var(--editor-caret);
+  --color-editor-selection: var(--editor-selection);
+  --color-editor-placeholder: var(--editor-placeholder);
+  --color-editor-toolbar-bg: var(--editor-toolbar-bg);
+  --color-editor-toolbar-border: var(--editor-toolbar-border);
+  --color-editor-blockquote-border: var(--editor-blockquote-border);
+  --color-editor-code-bg: var(--editor-code-bg);
+  --color-editor-link: var(--editor-link);
+
+  /* ---------- Card pattern aliases ---------- */
+  --color-card-hover: var(--card-hover);
+  --color-card-media: var(--card-media);
+  --color-card-border: var(--card-border);
+
+  /* ---------- Sidebar pattern aliases ---------- */
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-muted: var(--sidebar-muted);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-hover: var(--sidebar-hover);
+  --color-sidebar-active: var(--sidebar-active);
+  --color-sidebar-active-foreground: var(--sidebar-active-foreground);
+  --color-sidebar-accent-bar: var(--sidebar-accent-bar);
+  --color-sidebar-unread: var(--sidebar-unread);
+
+  /* ---------- Tone foregrounds ----------
+   * The `--color-*-subtle` washes are pale in light mode, so the tone itself
+   * (warning especially, at oklch 0.63 L) drops below AA as small text on
+   * them. These darker "strong" values are the text colour for anything
+   * sitting on a subtle wash: badge, banner, toast, callout. */
+  --color-success-strong: var(--success-strong);
+  --color-warning-strong: var(--warning-strong);
+  --color-info-strong: var(--info-strong);
+  --color-destructive-strong: var(--destructive-strong);
+
+  /* ---------- Overlay & skeleton ---------- */
+  --color-overlay: var(--overlay);
+  --color-skeleton: var(--skeleton);
+  --color-skeleton-sheen: var(--skeleton-sheen);
+
+  /* Shell widths: expanded / collapsed rail. Registered in the --spacing-*
+     namespace so Tailwind v4 emits w-sidebar / w-sidebar-rail utilities. */
+  --spacing-sidebar: 15rem;
+  --spacing-sidebar-rail: 3.25rem;
+
+  /* ---------- Component entrance animations ----------
+   * Tailwind v4 has no built-in enter/exit utilities, and this package ships
+   * no animation plugin, so `animate-in` / `fade-in-0` / `zoom-in-95` were
+   * dead class names. These are the real thing, mapped to the motion tokens.
+   * Radix Presence watches for the exit animation to decide when to unmount,
+   * so `data-[state=closed]:animate-*` actually runs before removal. */
+  --animate-fade-in: fds-fade-in var(--duration-base) var(--ease-out-quad);
+  --animate-fade-out: fds-fade-out var(--duration-fast) var(--ease-out-quad);
+  --animate-pop-in: fds-pop-in var(--duration-base) var(--ease-out-expo);
+  --animate-pop-out: fds-pop-out var(--duration-fast) var(--ease-out-quad);
+  --animate-toast-in: fds-toast-in var(--duration-slow) var(--ease-out-expo);
+  --animate-toast-out: fds-toast-out var(--duration-base) var(--ease-out-quad);
+  --animate-shimmer: fds-shimmer 1.6s var(--ease-out-quad) infinite;
+  --animate-progress-sweep: fds-progress-sweep 1.4s var(--ease-out-quad)
+    infinite;
+
+  --radius-DEFAULT: var(--radius-md);
+}
+
+/* ============================================================
+   Light theme
+   ============================================================ */
+:root {
+  --background: oklch(0.995 0 0);
+  --foreground: oklch(0.21 0.012 265);
+  --surface: oklch(0.985 0.002 265);
+  --surface-muted: oklch(0.966 0.003 265);
+  --surface-raised: oklch(1 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.21 0.012 265);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.21 0.012 265);
+
+  /* Brand anchor: #0277BD = oklch(0.551 0.139 245.4). Kept as a literal
+     hex so the exact brand value stays verifiable; derived tints share its
+     OKLCH hue. White --primary-foreground on it is 4.68:1 (>= AA 4.5:1).
+     Hover darkens one step to #0369A1 (5.78:1). */
+  --primary: #0277BD;
+  --primary-hover: #0369A1;
+  --primary-foreground: oklch(0.99 0 0);
+  --primary-subtle: oklch(0.551 0.139 245.4 / 0.1);
+  /* 0.48 L: 6.40:1 on white, 5.73:1 on muted, 5.52:1 on its own wash. */
+  --primary-strong: oklch(0.48 0.139 245.4);
+
+  --accent: oklch(0.551 0.139 245.4 / 0.09);
+  --accent-foreground: oklch(0.45 0.12 245.4);
+  --secondary: oklch(0.962 0.004 265);
+  --secondary-foreground: oklch(0.3 0.012 265);
+  --muted: oklch(0.962 0.004 265);
+  --muted-foreground: oklch(0.53 0.014 265);
+  /* Lightest text that still clears AA 4.5:1 on *every* light surface it lands
+     on, muted included. Measured on white / surface-muted (#f1f2f5): 0.64 L
+     was 3.31:1, 0.56 L is 4.58 / 4.17, 0.54 L is 4.98 / 4.53. */
+  --subtle-foreground: oklch(0.54 0.012 265);
+
+  --destructive: oklch(0.53 0.21 27);
+  --destructive-foreground: oklch(0.99 0 0);
+  --destructive-subtle: oklch(0.53 0.21 27 / 0.1);
+  /* Text on --*-subtle. Each is the tone dropped in lightness until it clears
+     AA 4.5:1 against its own 10–14% wash over white (measured, not eyeballed:
+     warning needed the biggest drop because a 0.63 L orange on a 14% wash is
+     only ~3.1:1). */
+  --destructive-strong: oklch(0.44 0.19 27);
+  --success: oklch(0.53 0.14 155);
+  --success-subtle: oklch(0.53 0.14 155 / 0.12);
+  --success-strong: oklch(0.42 0.12 155);
+  --warning: oklch(0.63 0.15 75);
+  --warning-subtle: oklch(0.63 0.15 75 / 0.14);
+  --warning-strong: oklch(0.45 0.11 72);
+  --info: oklch(0.55 0.16 240);
+  --info-subtle: oklch(0.55 0.16 240 / 0.12);
+  --info-strong: oklch(0.44 0.14 240);
+
+  --border: oklch(0.906 0.005 265);
+  --border-strong: oklch(0.85 0.007 265);
+  --control-track: oklch(0.66 0.006 265);
+  --input: oklch(0.9 0.006 265);
+  --ring: oklch(0.551 0.139 245.4 / 0.45);
+  --selection: oklch(0.88 0.06 245.4);
+  --highlight: oklch(0.9 0.14 95);
+  --code-bg: oklch(0.962 0.004 265);
+
+  /* Dialog backdrop and loading placeholders. The overlay is a neutral near
+     black rather than pure black so the page keeps a hint of its own hue. */
+  --overlay: oklch(0.18 0.012 265 / 0.42);
+  --skeleton: oklch(0.945 0.004 265);
+  --skeleton-sheen: oklch(0.92 0.006 265 / 0.85);
+
+  --editor-bg: oklch(1 0 0);
+  --editor-foreground: oklch(0.23 0.012 265);
+  --editor-caret: #0277BD;
+  --editor-selection: oklch(0.551 0.139 245.4 / 0.18);
+  --editor-placeholder: oklch(0.66 0.01 265);
+  --editor-toolbar-bg: oklch(0.985 0.002 265);
+  --editor-toolbar-border: oklch(0.912 0.005 265);
+  --editor-blockquote-border: oklch(0.551 0.139 245.4 / 0.35);
+  --editor-code-bg: oklch(0.962 0.004 265);
+  --editor-link: oklch(0.52 0.15 245.4);
+
+  --card-hover: oklch(0.995 0 0);
+  --card-media: oklch(0.945 0.006 265);
+  --card-border: oklch(0.9 0.005 265);
+
+  /* Sidebar shell (Discourse-style): a slightly recessed surface, with the
+     brand blue reserved for the active item and the unread dot. */
+  --sidebar: oklch(0.977 0.002 265);
+  --sidebar-foreground: oklch(0.28 0.012 265);
+  /* On the sidebar shell (L 0.977) 0.58 L measured 3.95:1 — group labels and
+     the collapsed-toggle label land here. 0.54 L gives 4.67:1. */
+  --sidebar-muted: oklch(0.54 0.012 265);
+  --sidebar-border: oklch(0.9 0.005 265);
+  --sidebar-hover: oklch(0.94 0.006 265);
+  --sidebar-active: oklch(0.551 0.139 245.4 / 0.12);
+  --sidebar-active-foreground: oklch(0.45 0.12 245.4);
+  --sidebar-accent-bar: #0277BD;
+  --sidebar-unread: oklch(0.685 0.148 245.4);
+}
+
+/* ============================================================
+   Dark theme
+   ============================================================ */
+.dark {
+  --background: oklch(0.16 0.008 265);
+  --foreground: oklch(0.93 0.004 265);
+  --surface: oklch(0.19 0.009 265);
+  --surface-muted: oklch(0.225 0.01 265);
+  --surface-raised: oklch(0.235 0.011 265);
+  --card: oklch(0.196 0.009 265);
+  --card-foreground: oklch(0.93 0.004 265);
+  --popover: oklch(0.225 0.011 265);
+  --popover-foreground: oklch(0.93 0.004 265);
+
+  /* Dark theme keeps the same brand anchor #0277BD. Hover darkens to
+     #0369A1 (5.78:1 with near-white text), so every primary state clears
+     WCAG AA 4.5:1; the previous lighter hover was only 2.70:1. */
+  --primary: #0277BD;
+  --primary-hover: #0369A1;
+  --primary-foreground: oklch(0.99 0 0);
+  --primary-subtle: oklch(0.551 0.139 245.4 / 0.16);
+  /* Dark mode flips direction: the fill stays deep, the text tint lifts.
+     0.72 L: 7.91:1 on the page, 7.43:1 on a raised surface. */
+  --primary-strong: oklch(0.72 0.115 245.4);
+
+  --accent: oklch(0.685 0.148 245.4 / 0.16);
+  --accent-foreground: oklch(0.8 0.1 245.4);
+  --secondary: oklch(0.255 0.011 265);
+  --secondary-foreground: oklch(0.9 0.005 265);
+  --muted: oklch(0.255 0.011 265);
+  --muted-foreground: oklch(0.68 0.012 265);
+  /* Dark mode mirrors it, muted included: 0.57 L was 4.35:1 on the page but
+     3.54:1 on muted; 0.65 L gives 6.00 / 4.88. */
+  --subtle-foreground: oklch(0.65 0.012 265);
+
+  --destructive: oklch(0.645 0.19 25);
+  --destructive-foreground: oklch(0.16 0.02 25);
+  --destructive-subtle: oklch(0.645 0.19 25 / 0.18);
+  /* Dark mode flips the direction: on a dark wash the readable text is a
+     *lighter* tint of the tone, not a darker one. Same AA target. */
+  --destructive-strong: oklch(0.85 0.12 25);
+  --success: oklch(0.7 0.13 155);
+  --success-subtle: oklch(0.7 0.13 155 / 0.18);
+  --success-strong: oklch(0.86 0.1 155);
+  --warning: oklch(0.78 0.14 80);
+  --warning-subtle: oklch(0.78 0.14 80 / 0.2);
+  --warning-strong: oklch(0.89 0.1 80);
+  --info: oklch(0.7 0.13 240);
+  --info-subtle: oklch(0.7 0.13 240 / 0.18);
+  --info-strong: oklch(0.86 0.09 240);
+
+  --border: oklch(0.32 0.012 265);
+  --border-strong: oklch(0.42 0.014 265);
+  --control-track: oklch(0.52 0.012 265);
+  --input: oklch(0.32 0.012 265);
+  --ring: oklch(0.685 0.148 245.4 / 0.55);
+  --selection: oklch(0.45 0.12 245.4);
+  --highlight: oklch(0.82 0.15 95);
+  --code-bg: oklch(0.225 0.01 265);
+
+  /* Dark overlay leans harder (0.62 vs 0.42) because a dark page behind a
+     dark scrim loses separation at lower opacity. Skeleton inverts in
+     lightness: the base sits just above the card surface and the sheen is
+     *lighter*, so the sweep reads as a highlight travelling across. */
+  --overlay: oklch(0.1 0.008 265 / 0.62);
+  --skeleton: oklch(0.245 0.008 265);
+  --skeleton-sheen: oklch(0.32 0.01 265 / 0.9);
+
+  --editor-bg: oklch(0.178 0.008 265);
+  --editor-foreground: oklch(0.92 0.004 265);
+  --editor-caret: oklch(0.72 0.13 245.4);
+  --editor-selection: oklch(0.685 0.148 245.4 / 0.24);
+  --editor-placeholder: oklch(0.54 0.012 265);
+  --editor-toolbar-bg: oklch(0.196 0.009 265);
+  --editor-toolbar-border: oklch(0.3 0.012 265);
+  --editor-blockquote-border: oklch(0.685 0.148 245.4 / 0.4);
+  --editor-code-bg: oklch(0.225 0.01 265);
+  --editor-link: oklch(0.78 0.11 245.4);
+
+  --card-hover: oklch(0.215 0.01 265);
+  --card-media: oklch(0.26 0.012 265);
+  --card-border: oklch(0.3 0.012 265);
+
+  --sidebar: oklch(0.175 0.008 265);
+  --sidebar-foreground: oklch(0.88 0.005 265);
+  --sidebar-muted: oklch(0.6 0.012 265);
+  --sidebar-border: oklch(0.3 0.012 265);
+  --sidebar-hover: oklch(0.25 0.011 265);
+  --sidebar-active: oklch(0.685 0.148 245.4 / 0.18);
+  --sidebar-active-foreground: oklch(0.85 0.09 245.4);
+  --sidebar-accent-bar: oklch(0.685 0.148 245.4);
+  --sidebar-unread: oklch(0.72 0.14 245.4);
+
+  --shadow-2xs: 0 1px 2px -1px oklch(0 0 0 / 0.5);
+  --shadow-xs: 0 1px 2px 0 oklch(0 0 0 / 0.4), 0 1px 3px -1px oklch(0 0 0 / 0.5);
+  --shadow-sm: 0 1px 3px 0 oklch(0 0 0 / 0.45), 0 2px 6px -2px oklch(0 0 0 / 0.5);
+  --shadow-md: 0 2px 6px -1px oklch(0 0 0 / 0.45), 0 6px 16px -4px oklch(0 0 0 / 0.55);
+  --shadow-lg: 0 4px 12px -2px oklch(0 0 0 / 0.5), 0 12px 32px -8px oklch(0 0 0 / 0.65);
+  --shadow-xl: 0 8px 24px -4px oklch(0 0 0 / 0.5), 0 24px 56px -12px oklch(0 0 0 / 0.72);
+  --shadow-lift: 0 2px 8px -2px oklch(0 0 0 / 0.55), 0 8px 20px -6px oklch(0 0 0 / 0.6);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: var(--text-base);
+    line-height: var(--text-base--line-height);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-synthesis: none;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background-color: var(--selection);
+    color: var(--foreground);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+
+    /* The global rule above shortens transitions but still *applies* them, so
+       the press scale and the card lift would remain as instantaneous jumps.
+       Reduced motion should mean "no movement", not "fast movement", so
+       neutralise the displacement itself, not just its duration. */
+    .press:active,
+    .press-flat:active,
+    .lift:hover,
+    .lift:active {
+      transform: none !important;
+      box-shadow: inherit;
+    }
+
+    .lift:hover { box-shadow: var(--shadow-2xs); }
+  }
+}
+
+/* ============================================================
+   Editor content styles (ProseMirror)
+   Scoped to .fds-prose so it never leaks into app chrome.
+   ============================================================ */
+@layer components {
+  .fds-prose {
+    color: var(--editor-foreground);
+    font-family: var(--font-serif);
+    font-size: var(--text-md);
+    line-height: 1.75;
+    caret-color: var(--editor-caret);
+  }
+
+  .fds-prose :where(p):not(:where([class~="not-prose"] *)) {
+    margin-block: 0.75em;
+  }
+
+  .fds-prose > :first-child {
+    margin-top: 0;
+  }
+
+  .fds-prose > :last-child {
+    margin-bottom: 0;
+  }
+
+  .fds-prose :where(h1, h2, h3, h4):not(:where([class~="not-prose"] *)) {
+    font-family: var(--font-sans);
+    color: var(--editor-foreground);
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: -0.02em;
+    scroll-margin-top: 5rem;
+  }
+
+  .fds-prose h1 {
+    font-size: var(--text-3xl);
+    line-height: var(--text-3xl--line-height);
+    margin-block: 1.6em 0.6em;
+  }
+
+  .fds-prose h2 {
+    font-size: var(--text-2xl);
+    line-height: var(--text-2xl--line-height);
+    margin-block: 1.5em 0.5em;
+  }
+
+  .fds-prose h3 {
+    font-size: var(--text-xl);
+    line-height: var(--text-xl--line-height);
+    margin-block: 1.35em 0.45em;
+  }
+
+  .fds-prose h4 {
+    font-size: var(--text-md);
+    font-weight: var(--font-weight-semibold);
+    text-transform: none;
+    margin-block: 1.25em 0.4em;
+  }
+
+  .fds-prose :where(ul, ol):not(:where([class~="not-prose"] *)) {
+    margin-block: 0.75em;
+    padding-inline-start: 1.5em;
+  }
+
+  .fds-prose ul {
+    list-style-type: disc;
+  }
+
+  .fds-prose ul ul {
+    list-style-type: circle;
+  }
+
+  .fds-prose ol {
+    list-style-type: decimal;
+  }
+
+  .fds-prose li {
+    margin-block: 0.3em;
+    padding-inline-start: 0.25em;
+  }
+
+  .fds-prose li > p {
+    margin-block: 0;
+  }
+
+  .fds-prose li::marker {
+    color: var(--muted-foreground);
+  }
+
+  .fds-prose :where(blockquote):not(:where([class~="not-prose"] *)) {
+    margin-block: 1.15em;
+    padding-inline-start: 1em;
+    border-inline-start: 3px solid var(--editor-blockquote-border);
+    color: var(--muted-foreground);
+    font-style: italic;
+  }
+
+  .fds-prose :where(code):not(:where(pre *, [class~="not-prose"] *)) {
+    font-family: var(--font-mono);
+    font-size: 0.875em;
+    padding: 0.15em 0.36em;
+    border-radius: var(--radius-xs);
+    background-color: var(--editor-code-bg);
+    border: 1px solid var(--border);
+    font-weight: var(--font-weight-normal);
+  }
+
+  .fds-prose pre {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    line-height: 1.65;
+    background-color: var(--editor-code-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 0.9rem 1.05rem;
+    margin-block: 1.15em;
+    overflow-x: auto;
+    tab-size: 2;
+  }
+
+  .fds-prose pre code {
+    background: none;
+    border: 0;
+    padding: 0;
+    font-size: inherit;
+  }
+
+  .fds-prose a {
+    color: var(--editor-link);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklch, var(--editor-link) 40%, transparent);
+    text-underline-offset: 2px;
+    text-decoration-thickness: 1px;
+    transition: text-decoration-color var(--duration-fast) var(--ease-out-quad);
+  }
+
+  .fds-prose a:hover {
+    text-decoration-color: var(--editor-link);
+  }
+
+  .fds-prose hr {
+    margin-block: 2em;
+    border: 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .fds-prose mark {
+    background-color: var(--highlight);
+    color: var(--foreground);
+    border-radius: var(--radius-xs);
+    padding: 0.1em 0.2em;
+  }
+
+  .fds-prose strong {
+    font-weight: var(--font-weight-semibold);
+    color: var(--editor-foreground);
+  }
+
+  .fds-prose :where(img):not(:where([class~="not-prose"] *)) {
+    border-radius: var(--radius-md);
+    max-width: 100%;
+    height: auto;
+  }
+
+  /* Placeholder for empty editor */
+  .fds-prose p.is-editor-empty:first-child::before {
+    content: attr(data-placeholder);
+    float: inline-start;
+    height: 0;
+    color: var(--editor-placeholder);
+    pointer-events: none;
+  }
+}

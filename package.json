@@ -1,0 +1,46 @@
+{
+  "name": "tiez",
+  "private": true,
+  "version": "0.1.0",
+  "description": "自托管的论坛：Fastify + PostgreSQL + Preact，自带一套设计系统",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Flygeon/tiez.git"
+  },
+  "homepage": "https://github.com/Flygeon/tiez#readme",
+  "bugs": {
+    "url": "https://github.com/Flygeon/tiez/issues"
+  },
+  "type": "module",
+  "packageManager": "npm@11.19.0",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "check": "node scripts/check-compliance.mjs",
+    "check:json": "node scripts/check-compliance.mjs --json",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "typecheck:ds": "npm run typecheck --workspace @flygeon/design-system",
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs",
+    "dev": "concurrently --names api,web --prefix-colors cyan,magenta --kill-others-on-fail \"npm run dev --workspace @tiez/api\" \"npm run dev --workspace @tiez/web\"",
+    "dev:web": "npm run dev --workspace @tiez/web",
+    "dev:api": "npm run dev --workspace @tiez/api",
+    "dev:preview": "npm run dev --workspace @tiez/preview",
+    "db:generate": "npm run db:generate --workspace @tiez/api",
+    "db:migrate": "npm run db:migrate --workspace @tiez/api",
+    "db:seed": "npm run db:seed --workspace @tiez/api",
+    "build": "npm run build --workspaces --if-present"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "concurrently": "^10.0.7",
+    "typescript": "~7.0.2"
+  }
+}

@@ -1,0 +1,2 @@
+DROP INDEX "reports_open_unique_idx";--> statement-breakpoint
+CREATE UNIQUE INDEX "reports_open_unique_idx" ON "reports" USING btree ("reporter_id",coalesce("post_id", '00000000-0000-0000-0000-000000000000'::uuid),coalesce("thread_id", '00000000-0000-0000-0000-000000000000'::uuid)) WHERE "reports"."status" = 'open';

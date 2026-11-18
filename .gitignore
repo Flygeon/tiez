@@ -1,0 +1,40 @@
+# dependencies
+node_modules/
+.npm-cache/
+
+# build output
+dist/
+# 运行时上传的文件，不进版本库
+apps/api/var/
+# 预览截图
+.preview-shots/
+build/
+dist-ssr/
+*.local
+
+# vite
+.vite/
+*.tsbuildinfo
+
+# env
+.env
+.env.*
+!.env.example
+
+# logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# 内部文档（开发准则、项目地图、开发日志），不随开源仓库发布
+AGENTS.md
+dev.md
+dev-log.md
+log-guide.md
+
+# editor / os
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
