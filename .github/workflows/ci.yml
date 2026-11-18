@@ -26,7 +26,6 @@ jobs:
       DATABASE_URL: postgres://tiez:tiez@127.0.0.1:5432/tiez
       SESSION_SECRET: ci-only-session-secret-change-me
       NODE_ENV: test
-      MAIL_LOG: "true"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -37,5 +36,6 @@ jobs:
       - run: npm run check
       - run: npm run typecheck
       - run: npm run db:migrate
+      - run: npm run db:seed
       - run: npm test
       - run: npm run build
