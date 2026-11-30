@@ -2,14 +2,7 @@ import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { db } from "../../db/client.ts";
 import { invitationCodes, invitationRedemptions, users } from "../../db/schema.ts";
 
-/**
- * 邀请码的数据层。
- *
- * 核销（consume）是全文件里最要紧的一条：它是**一条带条件的 update**，
- * 不是「先 select 判次数、再 update 加一」。
- * 后者在两个人同时注册时会双双通过检查，把 1 次用成 2 次 ——
- * 邀请码是准入凭证，超发一次就是一个人混进来了。
- */
+/** 邀请码数据层；核销必须是一条带条件 update，先查后写会让 1 次被用成 2 次。 */
 
 export interface InvitationRow {
   id: string;
@@ -24,12 +17,7 @@ export interface InvitationRow {
   revokedAt: Date | null;
 }
 
-/**
- * 占用一次邀请码。返回码的 id；不可用（不存在 / 已作废 / 过期 / 用完）返回 null。
- *
- * 四种不可用合成一个 null：给用户的话术必须一致，
- * 否则「这张码存在但过期了」本身就是一条可探测的信息。
- */
+/** 占用一次邀请码，返回码 id；四种不可用合成 null 以免泄露该码存在。 */
 export async function consumeInvitation(code: string): Promise<string | null> {
   const rows = await db
     .update(invitationCodes)
@@ -50,12 +38,7 @@ export async function consumeInvitation(code: string): Promise<string | null> {
   return rows[0]?.id ?? null;
 }
 
-/**
- * 退回一次占用。
- *
- * 只在「码已经占上了，但建号失败」时调用（重复用户名撞车、写库报错）。
- * 不退的话，一次失败的注册会白吃一个名额；用户重试还会再吃一个。
- */
+/** 退回一次占用，只在码已占上但建号失败时调用，否则失败注册会白吃名额。 */
 export async function releaseInvitation(codeId: string): Promise<void> {
   await db
     .update(invitationCodes)

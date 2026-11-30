@@ -8,6 +8,9 @@ export async function searchRoutes(app: FastifyInstance): Promise<void> {
       board?: string;
       tag?: string;
       sort?: string;
+      author?: string;
+      range?: string;
+      solved?: string;
       cursor?: string;
       limit?: string;
     };

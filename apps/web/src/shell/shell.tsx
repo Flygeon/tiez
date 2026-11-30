@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import {
   Avatar,
+  Badge,
   Button,
   DropdownMenu,
   DropdownMenuContent,
@@ -21,36 +22,49 @@ import {
   SidebarItem,
   SidebarSeparator,
   SidebarToggle,
+  Skeleton,
   Tooltip,
   TooltipContent,
   TooltipTrigger,
+  useToast,
 } from "@flygeon/design-system";
 import {
   Bell,
+  Activity,
+  Medal,
+  Bookmark,
+  CheckCircle2,
   ChevronDown,
   Coins,
-  FileText,
+  Flame,
   Hash,
   Home,
+  Link2,
   LogIn,
   LogOut,
   Mail,
   Menu,
   MessageSquare,
+  Monitor,
+  Moon,
   PenLine,
-  Search,
   Settings,
   Shield,
+  Sun,
   TrendingUp,
+  Store,
+  Trophy,
   Users,
   X,
 } from "lucide-react";
 import { useLocation } from "preact-iso";
 import { useBoards } from "@/features/threads/queries";
 import { useSession } from "@/features/auth/session";
+import { useCheckIn, useWallet } from "@/features/currency/queries";
 import { usePublicConfig, useUnreadCount, useUnreadMessages } from "@/features/search/queries";
 import { useRealtime } from "@/features/realtime/provider";
 import { parseNavMenu, resolveNavHref } from "@/lib/nav-menu";
+import { getThemePreference, setThemePreference, type ThemePreference } from "@/lib/theme";
 import { Footer } from "./footer.tsx";
 
 /** 与 apps/api 的 role 枚举对应。成员是最常见的，所以不显示徽章。 */
@@ -61,44 +75,47 @@ const ROLE_LABELS: Record<string, string> = {
   member: "成员",
 };
 
-/**
- * 外壳只有三件事：左侧导航、顶栏、内容区。
- * 右栏不是外壳的一部分 —— 它由各屏自己通过 rail 插槽传入，
- * 因为「右栏放什么」是屏幕的决定，不是外壳的决定。
- */
-export function Shell({ children }: { children: ReactNode }) {
+/** 显示名正好等于角色名时（管理员 · 管理员）只留一个，否则用「显示名 · 角色」。 */
+function userMenuTitle(displayName: string, role: string) {
+  const roleLabel = ROLE_LABELS[role] ?? role;
+  return roleLabel === displayName ? roleLabel : `${displayName} · ${roleLabel}`;
+}
+
+/** 外壳只有左侧导航、顶栏、内容区；右栏由各屏通过 rail 插槽传入 */
+export function Shell({
+  children,
+  contentRef,
+}: {
+  children: ReactNode;
+  contentRef?: Ref<HTMLDivElement>;
+}) {
   const [collapsed, setCollapsed] = useState(false);
-  /**
-   * 移动端侧栏是抽屉，不是布局的一部分。
-   *
-   * 之前侧栏在最窄的屏幕上也占着 w-sidebar（15rem），把它右边的搜索框、
-   * 通知与「发新帖」一起挤成一条缝 —— 那些元素不是变小，是根本没法用。
-   * 手机上改成覆盖层：不与内容争宽度，点遮罩、按 Esc 或跳转即收起。
-   */
+  /** 移动端侧栏是覆盖层抽屉，不占布局宽度；点遮罩、按 Esc 或跳转即收起。 */
   const [isMobile, setIsMobile] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   /** 顶栏搜索框的内容：回车才跳转，不做即时检索（即时检索在 /search 页）。 */
   const [searchDraft, setSearchDraft] = useState("");
+  const [themePref, setThemePref] = useState<ThemePreference>(() => getThemePreference());
   const searchRef = useRef<HTMLInputElement>(null);
+
+  function cycleTheme() {
+    const next: ThemePreference =
+      themePref === "system" ? "light" : themePref === "light" ? "dark" : "system";
+    setThemePref(next);
+    setThemePreference(next);
+  }
   const { data: boards = [] } = useBoards();
   const { data: config } = usePublicConfig();
   const siteTitle = config?.siteTitle ?? "Tiez";
   const siteKeywords = config?.siteKeywords ?? "";
-  const logoUrl = config?.logoUrl ?? "";
-  const faviconUrl = config?.faviconUrl ?? "";
-  /** 站点管理员在后台定制的顶栏导航（全站统一，最多两级）。 */
+  const logoUrl = config?.logoUrl ?? "";  /** 站点管理员在后台定制的顶栏导航（全站统一，最多两级）。 */
   const navItems = parseNavMenu(config?.navMenu);
 
-  /**
-   * 标签页标题与图标跟着设置走。
-   *
-   * index.html 里的 <title>Tiez</title> 只管首屏之前那一瞬；
-   * 站点改名之后如果只改设置，标签页会一直挂着旧名字。
-   * 图标同理：只写死一个 link 的话，换了 favicon 要等用户硬刷新才生效。
-   */
+  /** 标题只在拿到站点设置后才写，先写默认名会盖掉服务端拼好的站点名，看起来就是闪一下 Tiez */
   useEffect(() => {
-    document.title = siteTitle;
-  }, [siteTitle]);
+    if (!config) return;
+    document.title = config.siteTitle;
+  }, [config]);
 
   /** 关键词也来自站点设置：写给搜索引擎看，页面上不出现。 */
   useEffect(() => {
@@ -112,20 +129,76 @@ export function Shell({ children }: { children: ReactNode }) {
     meta.content = siteKeywords;
   }, [siteKeywords]);
 
+  /** 服务端已在 HTML 里写好图标；这里只在用户即时改了设置、拿到新配置后补一刀 */
   useEffect(() => {
-    if (!faviconUrl) return;
+    if (!config) return;
+    const href = config.faviconUrl || config.logoUrl;
+    if (!href) return;
     let link = document.head.querySelector<HTMLLinkElement>("link[rel=\"icon\"]");
     if (!link) {
       link = document.createElement("link");
       link.rel = "icon";
       document.head.appendChild(link);
     }
-    link.href = faviconUrl;
-  }, [faviconUrl]);
+    link.href = href;
+  }, [config]);
   /**
-   * 断点与 Tailwind 的 md（768px）对齐。两处不一致的话，侧栏会在 767/768
-   * 这一像素上同时按「抽屉」和「常驻」两套规则排版。
+   * 移动端横滑开关抽屉：任意位置从左往右滑打开，抽屉开着时从右往左滑收起。
+   * 只读不拦（passive，不 preventDefault），纵向滚动照常；还能往左滚的区域（代码块、宽表格）、
+   * 输入框和滑块里起手的触摸不算，免得抢走它们自己的横滑。
    */
+  useEffect(() => {
+    if (!isMobile) return;
+    // 横向位移过 56px 且明显比纵向大才算横滑，斜着滚动页面不会误开
+    const MIN_DISTANCE = 56;
+    let start: { x: number; y: number } | null = null;
+
+    const ownsHorizontalGesture = (target: EventTarget | null): boolean => {
+      let el = target instanceof Element ? target : null;
+      while (el && el !== document.body) {
+        if (el.closest("input, textarea, select, [contenteditable='true'], [role='slider']")) return true;
+        // 只看「还能往左滚」：已滚到最左的区域右滑本来就没反应，交给抽屉。
+        // 不能只看 overflow-x：overflow-y:auto 的 <main> 会把 overflow-x 也算成 auto
+        if (el.scrollLeft > 0 && el.scrollWidth > el.clientWidth) return true;
+        el = el.parentElement;
+      }
+      return false;
+    };
+
+    const onTouchStart = (event: TouchEvent) => {
+      const touch = event.touches[0];
+      start =
+        event.touches.length === 1 && touch && !ownsHorizontalGesture(event.target)
+          ? { x: touch.clientX, y: touch.clientY }
+          : null;
+    };
+
+    const onTouchEnd = (event: TouchEvent) => {
+      const touch = event.changedTouches[0];
+      if (!start || !touch) return;
+      const dx = touch.clientX - start.x;
+      const dy = Math.abs(touch.clientY - start.y);
+      start = null;
+      if (Math.abs(dx) < MIN_DISTANCE || dy > Math.abs(dx) * 0.6) return;
+      if (dx > 0 && !mobileNavOpen) setMobileNavOpen(true);
+      if (dx < 0 && mobileNavOpen) setMobileNavOpen(false);
+    };
+
+    const onTouchCancel = () => {
+      start = null;
+    };
+
+    document.addEventListener("touchstart", onTouchStart, { passive: true });
+    document.addEventListener("touchend", onTouchEnd, { passive: true });
+    document.addEventListener("touchcancel", onTouchCancel, { passive: true });
+    return () => {
+      document.removeEventListener("touchstart", onTouchStart);
+      document.removeEventListener("touchend", onTouchEnd);
+      document.removeEventListener("touchcancel", onTouchCancel);
+    };
+  }, [isMobile, mobileNavOpen]);
+
+  /** 断点必须与 Tailwind md（768px）对齐，否则 767/768 会同时套两套规则 */
   useEffect(() => {
     const query = window.matchMedia("(max-width: 767px)");
     const sync = () => {
@@ -161,18 +234,21 @@ export function Shell({ children }: { children: ReactNode }) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         searchRef.current?.focus();
+        return;
+      }
+      // 「/」同样聚焦搜索；正在输入时不接管
+      const target = event.target as HTMLElement | null;
+      const typing = target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+      if (event.key === "/" && !typing && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        event.preventDefault();
+        searchRef.current?.focus();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  /**
-   * 侧栏项是否高亮。
-   *
-   * exact=true 用于 "/" —— 不精确匹配的话根路径会匹配所有页面。
-   * 其余情况用前缀匹配，因为 /w/:slug 属于 /w 这一区、/t/:id 属于主题区。
-   */
+  /** 侧栏高亮：exact 用于 "/"，其余按前缀匹配 */
   function isActive(href: string, exact = false): boolean {
     if (exact) return path === href;
     if (path === href) return true;
@@ -182,15 +258,32 @@ export function Shell({ children }: { children: ReactNode }) {
   const { connected, online } = useRealtime();
   const { data: unread } = useUnreadCount(Boolean(user), connected);
   const unreadCount = unread?.unread ?? 0;
-  const { data: unreadMessages } = useUnreadMessages(Boolean(user));
+  const { data: unreadMessages } = useUnreadMessages(Boolean(user), connected);
   const unreadMessageCount = unreadMessages?.unread ?? 0;
+  const wallet = useWallet(Boolean(user));
+  const checkIn = useCheckIn();
+  const { toast } = useToast();
+  const defaultBalance = wallet.data?.balances[0]?.balance ?? 0;
+  const checkInState = wallet.data?.checkIn;
+
+  // 只在刚签到成功那一下播庆祝动效，之后再打开菜单徽章静止显示
+  const [justCheckedIn, setJustCheckedIn] = useState(false);
+
+  function handleQuickCheckIn() {
+    checkIn.mutate(undefined, {
+      onSuccess: (res) => {
+        setJustCheckedIn(true);
+        toast({
+          title: `签到成功 +${res.amount} 积分（连续 ${res.streak} 天）`,
+          variant: "success",
+        });
+      },
+    });
+  }
 
   return (
     <div className="flex h-dvh min-h-0 overflow-hidden bg-background text-foreground">
-      {/*
-        抽屉背后的遮罩。z 低于侧栏、高于内容；点它关闭。
-        它是纯装饰层，所以 aria-hidden —— 键盘路径是 Esc 与抽屉里的关闭按钮。
-      */}
+      {/* 遮罩是 aria-hidden 的装饰层，键盘用户靠 Esc 与关闭按钮离开 */}
       {mobileNavOpen ? (
         <div
           aria-hidden
@@ -199,12 +292,7 @@ export function Shell({ children }: { children: ReactNode }) {
         />
       ) : null}
 
-      {/*
-        移动端：固定在视口左缘做抽屉，收起时整块平移出屏并 invisible
-        （invisible 让它里面的链接退出 Tab 序列，否则键盘焦点会跑到屏幕外）。
-        桌面端：md:static 回到 flex 流，恢复侧栏的常驻语义。
-        定位类在这里用 twMerge 覆盖组件自带的 relative，不改组件实现。
-      */}
+      {/* 移动端是覆盖层抽屉，收起时 invisible 让链接退出 Tab；桌面端 md:static 回到常驻 */}
       <Sidebar
         collapsed={isMobile ? false : collapsed}
         className={
@@ -216,37 +304,44 @@ export function Shell({ children }: { children: ReactNode }) {
       >
         <SidebarHeader>
           <SidebarBrand>
-            {/*
-              有 logo 用 logo，没有就用站点名首字母。
-              首字母不是占位图：它在没有 logo 的站点上就是品牌本身。
-            */}
-            {logoUrl ? (
-              <img
-                src={logoUrl}
-                alt=""
-                aria-hidden
-                className="size-7 shrink-0 rounded-sm object-contain"
-              />
+            {/* 配置未到达且无引导数据时显示骨架，避免先闪现默认名 Tiez */}
+            {!config ? (
+              <>
+                <Skeleton className="size-7 shrink-0 rounded-sm" />
+                {!collapsed ? <Skeleton className="h-4 w-20" /> : null}
+              </>
             ) : (
-              <span
-                aria-hidden
-                className="grid size-7 shrink-0 place-items-center rounded-sm bg-primary font-mono text-xs font-bold text-primary-foreground"
-              >
-                {siteTitle.slice(0, 1).toUpperCase()}
-              </span>
+              <>
+                {logoUrl ? (
+                  <img
+                    src={logoUrl}
+                    alt=""
+                    aria-hidden
+                    className="size-7 shrink-0 rounded-sm object-contain"
+                  />
+                ) : (
+                  <span
+                    aria-hidden
+                    className="grid size-7 shrink-0 place-items-center rounded-sm bg-primary font-mono text-xs font-bold text-primary-foreground"
+                  >
+                    {siteTitle.slice(0, 1).toUpperCase()}
+                  </span>
+                )}
+                {!collapsed ? (
+                  <span className="truncate text-sm font-semibold tracking-tight">{siteTitle}</span>
+                ) : null}
+              </>
             )}
-            {!collapsed ? (
-              <span className="truncate text-sm font-semibold tracking-tight">{siteTitle}</span>
-            ) : null}
           </SidebarBrand>
           {/* 抽屉里是「关闭」，桌面端才是「折叠成图标栏」的开关。 */}
           <Button
             type="button"
             variant="ghost"
-            size="icon-sm"
+            size="icon"
             aria-label="收起导航"
             onClick={() => setMobileNavOpen(false)}
-            className="ml-auto md:hidden"
+            // 与桌面端 SidebarToggle 同尺寸同右距，图标右缘对齐下方计数
+            className="ml-auto mr-0.5 md:hidden"
           >
             <X />
           </Button>
@@ -261,59 +356,24 @@ export function Shell({ children }: { children: ReactNode }) {
           <SidebarGroup>
             <SidebarGroupLabel>浏览</SidebarGroupLabel>
             <SidebarGroupContent>
-              {/*
-                高亮按当前路径算，不写死。
-                之前这里是 active 硬编码在「全部主题」上，所以不论走到哪一页，
-                永远只有第一项亮着 —— 侧栏看起来完全没在跟随导航。
-                exact 用于根路径：不精确匹配的话 "/" 会匹配一切。
-              */}
+              {/* 导航项只放真实存在的路由，点了 404 比没有这一项更糟 */}
               <SidebarItem href="/" icon={<Home />} active={isActive("/", true)}>
                 全部主题
               </SidebarItem>
-              {/*
-                这一组只放真实存在的路由。
-                早先这里有「最新 / 我参与的 / 标签」三项 —— 它们是设计预览稿里的占位，
-                spec 7.1 的路由表里没有对应页面，点下去全是 404。
-                一个导航项只要存在，用户就会点；点了 404 比没有这一项更糟。
-              */}
-              <SidebarItem
-                active={isActive("/notifications")}
-                href="/notifications"
-                icon={<MessageSquare />}
-                badge={unreadCount > 0 ? String(unreadCount) : undefined}
-                unread={unreadCount > 0}
-              >
-                通知
-              </SidebarItem>
-              <SidebarItem
-                active={isActive("/messages")}
-                href="/messages"
-                icon={<Mail />}
-                badge={unreadMessageCount > 0 ? String(unreadMessageCount) : undefined}
-                unread={unreadMessageCount > 0}
-              >
-                私信
-              </SidebarItem>
-              <SidebarItem href="/w" icon={<FileText />} active={isActive("/w")}>
-                条目
-              </SidebarItem>
-              {/*
-                钱包只在积分开着且已登录时出现：没登录的人点进去只会看到空钱包，
-                而关掉积分系统的站点不该留一个永远空着的入口。
-              */}
-              {user && config?.currencyEnabled ? (
-                <SidebarItem href="/wallet" icon={<Coins />} active={isActive("/wallet")}>
-                  钱包
+              {user ? (
+                <SidebarItem href="/activity" icon={<Activity />} active={isActive("/activity")}>
+                  动态
                 </SidebarItem>
               ) : null}
-              <SidebarItem href="/search" icon={<Search />} active={isActive("/search")}>
-                搜索
+              <SidebarItem href="/leaderboard" icon={<Medal />} active={isActive("/leaderboard")}>
+                排行榜
               </SidebarItem>
-              {/*
-                成员项指向自己的主页。在线人数保留在 badge 上 ——
-                它是 SSE 的 presence 事件给的，SSE 没连上时不显示数字：
-                显示 0 会让人以为没人在线，而实际情况是「我们不知道」。
-              */}
+              {user ? (
+                <SidebarItem href="/bookmarks" icon={<Bookmark />} active={isActive("/bookmarks")}>
+                  收藏
+                </SidebarItem>
+              ) : null}
+              {/* 在线人数来自 SSE presence；未连接时不显示数字，因为「不知道」不等于 0 */}
               {user ? (
                 <SidebarItem
                   active={isActive("/u/" + user.handle, true)}
@@ -325,44 +385,97 @@ export function Shell({ children }: { children: ReactNode }) {
                   我的主页
                 </SidebarItem>
               ) : null}
-              {/*
-                治理台入口只对维护者出现。
-                这不是安全边界（后端每个写接口都自己判权限），
-                只是不给普通用户看一个点进去必然被拒的菜单。
-              */}
-              {user?.capabilities.includes("moderate") ? (
-                <>
-                  <SidebarItem href="/moderation" icon={<Shield />} active={isActive("/moderation")}>
-                    治理台
-                  </SidebarItem>
-                  <SidebarItem href="/insights" icon={<TrendingUp />} active={isActive("/insights")}>
-                    度量
-                  </SidebarItem>
-                </>
-              ) : null}
-              {/*
-                管理后台按能力出现，不再写死 role === "admin"：
-                管理员可以把单项后台权限授予某个成员，那时他也该看到这个入口。
-                与上面一样，这只是菜单可见性，后端每个端点仍各自查权限。
-              */}
-              {user?.capabilities.includes("admin_access") ? (
-                <SidebarItem href="/admin" icon={<Settings />} active={isActive("/admin")}>
-                  管理后台
-                </SidebarItem>
-              ) : null}
             </SidebarGroupContent>
           </SidebarGroup>
+
+          {/* 桌面端这几项在顶栏用户菜单里；移动端顶栏放不下，平铺进抽屉，一次点击直达 */}
+          {user ? (
+            <div className="md:hidden">
+              <SidebarSeparator />
+              <SidebarGroup>
+                <SidebarGroupLabel>我的</SidebarGroupLabel>
+                <SidebarGroupContent>
+                  <SidebarItem
+                    href="/notifications"
+                    icon={<MessageSquare />}
+                    active={isActive("/notifications")}
+                    badge={unreadCount > 0 ? String(unreadCount) : undefined}
+                    unread={unreadCount > 0}
+                  >
+                    通知
+                  </SidebarItem>
+                  <SidebarItem
+                    href="/messages"
+                    icon={<Mail />}
+                    active={isActive("/messages")}
+                    badge={unreadMessageCount > 0 ? String(unreadMessageCount) : undefined}
+                    unread={unreadMessageCount > 0}
+                  >
+                    私信
+                  </SidebarItem>
+                  <SidebarItem href="/trust" icon={<Trophy />} active={isActive("/trust")}>
+                    任务与成就
+                  </SidebarItem>
+                  <SidebarItem href="/shop" icon={<Store />} active={isActive("/shop")}>
+                    积分商店
+                  </SidebarItem>
+                  <SidebarItem href="/settings" icon={<Settings />} active={isActive("/settings")}>
+                    个人设置
+                  </SidebarItem>
+                </SidebarGroupContent>
+              </SidebarGroup>
+            </div>
+          ) : null}
+
+          {/* 顶栏的站点定制导航在移动端隐藏了，这里补上；二级菜单按分组平铺，不在抽屉里再套下拉 */}
+          {navItems.length > 0 ? (
+            <div className="md:hidden">
+              <SidebarSeparator />
+              {navItems.map((item) => {
+                if (item.children.length === 0) {
+                  const href = resolveNavHref(item.href, user?.handle);
+                  if (!href) return null;
+                  return (
+                    <SidebarGroup key={item.id}>
+                      <SidebarGroupContent>
+                        <SidebarItem href={href} icon={<Link2 />} active={isActive(href, href === "/")}>
+                          {item.label}
+                        </SidebarItem>
+                      </SidebarGroupContent>
+                    </SidebarGroup>
+                  );
+                }
+                return (
+                  <SidebarGroup key={item.id}>
+                    <SidebarGroupLabel>{item.label}</SidebarGroupLabel>
+                    <SidebarGroupContent>
+                      {item.children.map((child) => {
+                        const childHref = resolveNavHref(child.href, user?.handle);
+                        if (!childHref) return null;
+                        return (
+                          <SidebarItem
+                            key={child.id}
+                            href={childHref}
+                            icon={<Link2 />}
+                            active={isActive(childHref, childHref === "/")}
+                          >
+                            {child.label}
+                          </SidebarItem>
+                        );
+                      })}
+                    </SidebarGroupContent>
+                  </SidebarGroup>
+                );
+              })}
+            </div>
+          ) : null}
 
           <SidebarSeparator />
 
           <SidebarGroup>
             <SidebarGroupLabel>板块</SidebarGroupLabel>
             <SidebarGroupContent>
-              {/*
-                板块来自接口而不是写死。写死的那一版在新增板块后不会变，
-                而「导航里没有这个板块」和「这个板块没有帖子」看起来是同一件事。
-                加载中不渲染占位项：侧栏高度跳动比晚半拍出现更难受。
-              */}
+              {/* 板块来自接口；加载中不渲染占位项，避免侧栏高度跳动 */}
               {boards.map((board) => (
                 <SidebarItem
                   key={board.id}
@@ -376,21 +489,46 @@ export function Shell({ children }: { children: ReactNode }) {
               ))}
             </SidebarGroupContent>
           </SidebarGroup>
+
+          {/* 管理类入口单独成组：混在「浏览」里会让每次找主题都要先绕过三个后台入口 */}
+          {user?.capabilities.includes("moderate") || user?.capabilities.includes("admin_access") ? (
+            <>
+              <SidebarSeparator />
+              <SidebarGroup>
+                <SidebarGroupLabel>管理</SidebarGroupLabel>
+                <SidebarGroupContent>
+                  {/* 只对维护者可见，不是安全边界：后端每个写接口自判权限 */}
+                  {user?.capabilities.includes("moderate") ? (
+                    <>
+                      <SidebarItem href="/moderation" icon={<Shield />} active={isActive("/moderation")}>
+                        治理台
+                      </SidebarItem>
+                      <SidebarItem href="/insights" icon={<TrendingUp />} active={isActive("/insights")}>
+                        度量
+                      </SidebarItem>
+                    </>
+                  ) : null}
+                  {/* 管理后台按 admin_access 能力出现，不写死 role === "admin" */}
+                  {user?.capabilities.includes("admin_access") ? (
+                    <SidebarItem href="/admin" icon={<Settings />} active={isActive("/admin")}>
+                      管理后台
+                    </SidebarItem>
+                  ) : null}
+                </SidebarGroupContent>
+              </SidebarGroup>
+            </>
+          ) : null}
         </SidebarContent>
 
-        {/* 桌面端用户身份移到顶栏右上角，这里只给移动端抽屉用。 */}
-        <SidebarFooter className="md:hidden">
-          {/*
-            未登录时这里是一个「登录」入口，不是一张灰色的占位头像。
-            两者在视觉上都在同一个位置，但后者会让人以为「我的账号出了问题」。
-          */}
+        {/* 移动端抽屉底部：身份 + 积分签到 + 退出直接平铺。抽屉里再弹一层下拉要点两次、还会被屏幕底边截断 */}
+        <SidebarFooter className="space-y-1 md:hidden">
+          {/* 未登录时这里是登录入口而不是灰色占位头像，避免让人以为账号有问题 */}
           {user ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  className="h-auto w-full justify-start gap-2 rounded-md px-1.5 py-1.5 text-left hover:bg-sidebar-hover"
+            <>
+              <div className="flex items-center gap-1">
+                <a
+                  href={`/u/${user.handle}`}
+                  className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 py-1.5 transition-colors hover:bg-sidebar-hover"
                 >
                   <Avatar
                     name={user.displayName}
@@ -398,37 +536,67 @@ export function Shell({ children }: { children: ReactNode }) {
                     size="md"
                     tone="primary"
                   />
-                  {!collapsed ? (
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-xs font-medium text-sidebar-foreground">
-                        {user.displayName}
-                      </span>
-                      <span className="block truncate font-mono text-2xs text-sidebar-muted">
-                        @{user.handle}
-                      </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-xs font-medium text-sidebar-foreground">
+                      {user.displayName}
                     </span>
-                  ) : null}
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" side="top">
-                <DropdownMenuLabel>
-                  {user.displayName} · {ROLE_LABELS[user.role] ?? user.role}
-                </DropdownMenuLabel>
-                <DropdownMenuSeparator />
-                {/*
-                  菜单项没有 href —— 它是 button 语义（role="menuitem"），
-                  所以跳转调 route()，而不是让浏览器整页刷新。
-                */}
-                <DropdownMenuItem onSelect={() => route("/settings")}>
-                  <Settings />
-                  个人设置
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void logout()}>
+                    <span className="block truncate font-mono text-2xs text-sidebar-muted">
+                      @{user.handle}
+                    </span>
+                  </span>
+                </a>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="退出登录"
+                  onClick={() => void logout()}
+                  className="mr-0.5"
+                >
                   <LogOut />
-                  退出登录
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+                </Button>
+              </div>
+              {wallet.data?.currencyEnabled ? (
+                <div className="flex items-center justify-between gap-3 px-2.5 py-1 text-xs">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="h-auto px-1 font-mono font-medium"
+                    onClick={() => route("/shop")}
+                  >
+                    <Coins className="size-3.5 text-primary-strong" />
+                    {defaultBalance.toLocaleString()} 积分
+                  </Button>
+                  {checkInState?.enabled ? (
+                    checkInState.todayDone ? (
+                      <Badge
+                        variant="success"
+                        size="sm"
+                        className={justCheckedIn ? "fds-celebrate" : undefined}
+                        onAnimationEnd={(event) => {
+                          if (event.animationName === "fds-celebrate-ring") setJustCheckedIn(false);
+                        }}
+                      >
+                        <CheckCircle2 />
+                        已签到
+                      </Badge>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        disabled={checkIn.isPending}
+                        onClick={handleQuickCheckIn}
+                      >
+                        <Flame />
+                        签到
+                      </Button>
+                    )
+                  ) : null}
+                </div>
+              ) : null}
+            </>
           ) : (
             <SidebarItem href="/login" icon={<LogIn />}>
               登录
@@ -451,11 +619,7 @@ export function Shell({ children }: { children: ReactNode }) {
             <Menu />
           </Button>
 
-          {/*
-            站点定制导航：管理员在后台配的顶级项 + 二级菜单。放在搜索框左边，
-            没有配置项时整块不渲染，顶栏保持原样。窄屏靠 overflow-x-auto 横向滚动，
-            不挤掉右侧的操作按钮。
-          */}
+          {/* 站点定制导航放在搜索框左边，未配置时整块不渲染 */}
           {navItems.length > 0 ? (
             <nav aria-label="快捷导航" className="hidden min-w-0 items-center gap-1 overflow-x-auto md:flex">
               {navItems.map((item) => {
@@ -501,14 +665,10 @@ export function Shell({ children }: { children: ReactNode }) {
             </nav>
           ) : null}
 
-          {/* 把搜索与右侧操作簇一起推到顶栏右端；左侧留给定制菜单。窄屏不插这根撑杆，
-              搜索框仍 flex-1 占满中间。 */}
+          {/* 这根撑杆把搜索与右侧操作簇推到右端；窄屏不插，搜索框仍 flex-1 占满中间 */}
           <div className="hidden flex-1 md:block" aria-hidden />
 
-          {/*
-            顶栏搜索：回车跳 /search 并带上关键词。被定制菜单与右侧操作簇夹在中间，
-            ml-auto 把右侧操作推到边缘，搜索框自动吃掉中间剩余宽度。
-          */}
+          {/* 顶栏搜索：回车跳 /search 并带上关键词 */}
           <form
             role="search"
             className="relative min-w-0 flex-1 md:w-80 md:flex-none"
@@ -546,6 +706,22 @@ export function Shell({ children }: { children: ReactNode }) {
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`切换主题（当前：${themePref === "dark" ? "暗色" : themePref === "light" ? "浅色" : "跟随系统"}）`}
+                onClick={cycleTheme}
+              >
+                {themePref === "dark" ? <Moon /> : themePref === "light" ? <Sun /> : <Monitor />}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {themePref === "dark" ? "暗色模式" : themePref === "light" ? "浅色模式" : "跟随系统"}
+            </TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
                 variant="ghost"
                 size="icon-sm"
                 aria-label={unreadCount > 0 ? `通知，${unreadCount} 条未读` : "通知"}
@@ -554,8 +730,7 @@ export function Shell({ children }: { children: ReactNode }) {
               >
                 <Bell />
                 {unreadCount > 0 ? (
-                  // 用绝对定位的小圆点，不占位：它在有未读时出现，
-                  // 否则顶栏的布局会因为多一个元素而左右跳一下。
+                  // 绝对定位小圆点不占位，避免顶栏布局跳动
                   <span
                     aria-hidden
                     className="absolute right-1 top-1 size-1.5 rounded-full bg-primary"
@@ -570,14 +745,14 @@ export function Shell({ children }: { children: ReactNode }) {
             variant="primary"
             size="sm"
             aria-label="发新帖"
+            className="sm:min-w-22"
             onClick={() => route("/new")}
           >
             <PenLine />
             <span className="hidden sm:inline">发新帖</span>
           </Button>
 
-          {/* 桌面端用户身份：与侧栏抽屉里的排布一致（头像 + 显示名 / @handle），
-              从左上空白移到右上角，把空着的顶栏右侧填满。移动端不渲染，仍走抽屉底部。 */}
+          {/* 桌面端用户身份放顶栏右上角，与侧栏抽屉排布一致；移动端不渲染，仍走抽屉底部 */}
           <div className="hidden items-center gap-2 md:flex">
             {user ? (
               <DropdownMenu>
@@ -605,8 +780,69 @@ export function Shell({ children }: { children: ReactNode }) {
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" side="bottom">
                   <DropdownMenuLabel>
-                    {user.displayName} · {ROLE_LABELS[user.role] ?? user.role}
+                    {userMenuTitle(user.displayName, user.role)}
                   </DropdownMenuLabel>
+                  {wallet.data?.currencyEnabled ? (
+                    <>
+                      <DropdownMenuSeparator />
+                      <div className="flex items-center justify-between gap-3 px-2 py-1.5 text-xs">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          className="h-auto px-1 font-mono font-medium"
+                          onClick={() => route("/shop")}
+                        >
+                          <Coins className="size-3.5 text-primary-strong" />
+                          {defaultBalance.toLocaleString()} 积分
+                        </Button>
+                        {checkInState?.enabled ? (
+                          checkInState.todayDone ? (
+                            <Badge
+                              variant="success"
+                              size="sm"
+                              className={justCheckedIn ? "fds-celebrate" : undefined}
+                              // 弹出比光环先结束，等光环（::after，事件冒泡到本元素）播完再摘类
+                              onAnimationEnd={(event) => {
+                                if (event.animationName === "fds-celebrate-ring") setJustCheckedIn(false);
+                              }}
+                            >
+                              <CheckCircle2 />
+                              已签到
+                            </Badge>
+                          ) : (
+                            <Button
+                              type="button"
+                              variant="primary"
+                              size="xs"
+                              disabled={checkIn.isPending}
+                              onClick={handleQuickCheckIn}
+                            >
+                              <Flame className="size-3" />
+                              签到
+                            </Button>
+                          )
+                        ) : null}
+                      </div>
+                    </>
+                  ) : null}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => route("/notifications")}>
+                    <MessageSquare />
+                    通知{unreadCount > 0 ? ` (${unreadCount})` : ""}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => route("/messages")}>
+                    <Mail />
+                    私信{unreadMessageCount > 0 ? ` (${unreadMessageCount})` : ""}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => route("/trust")}>
+                    <Trophy />
+                    任务与成就
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => route("/shop")}>
+                    <Store />
+                    积分商店
+                  </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onSelect={() => route("/settings")}>
                     <Settings />
@@ -619,7 +855,12 @@ export function Shell({ children }: { children: ReactNode }) {
                 </DropdownMenuContent>
               </DropdownMenu>
             ) : (
-              <Button variant="outline" size="sm" onClick={() => route("/login")}>
+              <Button
+                variant="outline"
+                size="sm"
+                className="min-w-22"
+                onClick={() => route("/login")}
+              >
                 <LogIn />
                 登录
               </Button>
@@ -628,14 +869,11 @@ export function Shell({ children }: { children: ReactNode }) {
           </div>
         </header>
 
-        {/*
-          main 是滚动容器，同时是 flex 列：
-          内容区用 flex-1 吃掉剩余高度，页脚就贴在这一屏的底部 ——
-          否则内容比视口矮时（比如条目页只有一个空状态），页脚会紧跟内容，
-          下方留下一大片与页脚同色的空白，看起来像页脚飘在半空中。
-        */}
+        {/* main 同时是滚动容器与 flex 列，内容 flex-1 撑开，页脚才贴底而不是飘在半空 */}
         <main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-          <div className="flex-1">{children}</div>
+          <div ref={contentRef} className="flex-1">
+            {children}
+          </div>
           <Footer />
         </main>
       </div>
@@ -643,11 +881,11 @@ export function Shell({ children }: { children: ReactNode }) {
   );
 }
 
-/** 右栏的通用容器：标题用小号等宽大写，正文是调用方给的组件。 */
+/** 右栏的通用容器：标题用小号等宽，正文是调用方给的组件。 */
 export function RailSection({ label, children }: { label: string; children: ReactNode }) {
   return (
     <section className="space-y-2">
-      <h2 className="font-mono text-2xs uppercase tracking-widest text-subtle-foreground">
+      <h2 className="font-mono text-2xs text-subtle-foreground">
         {label}
       </h2>
       {children}

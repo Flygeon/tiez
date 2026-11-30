@@ -2,12 +2,7 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import { db } from "../../db/client.ts";
 import { pollOptions, pollVotes, threads } from "../../db/schema.ts";
 
-/**
- * 投票的数据访问。
- *
- * 票数不落计数器：读取时 count 一次，写入时只 upsert 一行票。
- * 这样「改票」天然是更新同一行，不会留下两条记录需要清理。
- */
+/** 投票数据层；票数不落计数器，读取时 count，写入时只 upsert 一行票。 */
 
 export interface PollOptionRow {
   id: string;
@@ -33,12 +28,7 @@ export async function listPollOptions(threadId: string): Promise<PollOptionRow[]
   return rows.map((row) => ({ id: row.id, label: row.label, votes: row.votes }));
 }
 
-/**
- * 投票的可见性设置与发帖人。
- *
- * 单独查一次而不是把字段塞进 listPollOptions：票数和可见性来自两张表，
- * 混在一条 group by 里会让「谁有权看」这件事藏在聚合查询里。
- */
+/** 另查一次可见性设置与发帖人，混进聚合查询会把权限判断藏起来。 */
 export async function findPollThreadMeta(
   threadId: string,
 ): Promise<{ authorId: string; visibility: "public" | "after_vote" | "author_only" } | null> {

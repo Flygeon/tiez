@@ -4,8 +4,7 @@ import { cn } from "../../lib/utils";
 export interface SliderProps
   extends Omit<
     React.HTMLAttributes<HTMLDivElement>,
-    // `aria-label` is widened below so one label can cover several thumbs;
-    // `defaultValue`/`onChange` are replaced by array-typed equivalents.
+    // aria-label 在此放宽以覆盖多滑块；defaultValue/onChange 换成数组版
     "defaultValue" | "onChange" | "aria-label"
   > {
   /** Controlled thumb values. */
@@ -17,12 +16,7 @@ export interface SliderProps
   step?: number;
   disabled?: boolean;
   onValueChange?: (value: number[]) => void;
-  /**
-   * Accessible name for every thumb. A bare `role="slider"` has no text, so
-   * without this each thumb is an unnamed form control (axe:
-   * `aria-input-field-name`). Pass a single label for one thumb, or an array
-   * to name each thumb individually — e.g. a range gets `["最小值", "最大值"]`.
-   */
+  /** 每个滑块都必须有可访问名（裸 role="slider" 无文本，axe: aria-input-field-name），范围可传数组逐个命名 */
   "aria-label"?: string | string[];
 }
 
@@ -56,9 +50,7 @@ export const Slider = React.forwardRef<HTMLDivElement, SliderProps>(
     const span = max - min;
     const normalizedStep = step > 0 ? step : 1;
 
-    // One name covers the common single-thumb case; arrays let a range name
-    // each thumb. `undefined` leaves the attribute off entirely so axe still
-    // flags an unnamed slider instead of hiding the omission.
+    // 单滑块用一个名字，数组逐个命名；undefined 时整条属性不写，让 axe 照旧报未命名
     const thumbLabel = (index: number): string | undefined =>
       Array.isArray(ariaLabel) ? ariaLabel[index] : ariaLabel;
 
@@ -69,8 +61,7 @@ export const Slider = React.forwardRef<HTMLDivElement, SliderProps>(
     };
 
     const snap = (candidate: number) => {
-      // Endpoints win over step alignment so Home/End and edge drags land
-      // exactly on min/max even when the span is not a step multiple.
+      // 端点优先于步进对齐，跨度为非步长整数倍时 Home/End 与边缘拖动仍精确落到 min/max
       if (candidate <= min) return min;
       if (candidate >= max) return max;
       const stepped =
@@ -202,8 +193,7 @@ export const Slider = React.forwardRef<HTMLDivElement, SliderProps>(
       };
 
     const sortedValues = [...values].sort((a, b) => a - b);
-    // Single thumb: fill min -> value. Multiple thumbs: fill only the span
-    // between adjacent thumbs, so the unfilled parts stay visible at both ends.
+    // 单滑块填 min→value；多滑块只填相邻滑块之间，两端保持未填充
     const segments: Array<[number, number]> =
       sortedValues.length <= 1
         ? [[min, sortedValues[0] ?? min]]

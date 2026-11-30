@@ -6,24 +6,7 @@ import { boards, users } from "../apps/api/src/db/schema.ts";
 import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { buildServer } from "../apps/api/src/server.ts";
 
-/**
- * 站点设置与后台权限的集成测试。
- *
- * **为什么要它**：这两块改动的都是「同一条路由对不同的账号给出不同结果」的东西，
- * 判错了不会抛异常 —— 设置项校验没生效，用户会看到「保存成功」但站点没变；
- * 权限映射错了，多出来的那个人只会安静地拿到后台入口。
- * 这些都必须有断言盯着。
- *
- * **为什么这些用例会改全局状态**：站点设置是全局的（注册开关、正文字数上限），
- * 没法用「只影响本账号」的方式测。所以每个用例改完立刻改回去，
- * 并在 after 里清空 site_settings 让库回到默认值 —— 否则下一次运行时
- * 站点会带着上一轮遗留的「注册已关闭」跑起来。
- *
- * **为什么要串行跑**（package.json 的 --test-concurrency=1）：
- * 测试共用一个数据库，全局设置的改动会跨文件生效；
- * 另外 permissions.test.mjs 的清理是按 handle 前缀批量删除的，
- * 并行跑时会误删另一个文件刚建好的数据。
- */
+/** 站点设置与后台权限：设置校验失效会假保存，权限映射错会让人静默拿到后台入口。 */
 
 const PASSWORD = "test-password-12345";
 
@@ -77,14 +60,7 @@ async function setSettingsOk(values) {
   return JSON.parse(res.body);
 }
 
-/**
- * 清场。
- *
- * 顺序有依据：先清引用 users 的内容表（posts.author_id 是 restrict），
- * 再清权限授予（它 cascade，但用户是软删除、不会真的消失，所以显式清），
- * 最后软删除账号并腾出 handle / email 两个唯一键。
- * 另外清空 site_settings，让站点回到默认值。
- */
+/** 清场：先清引用用户的表（posts.author_id 是 restrict），再软删账号，最后清空 site_settings。 */
 async function cleanup() {
   const uid = "(select id from users where handle like 's\\_%')";
   await db.execute(sql.raw("delete from admin_privilege_grants where user_id in " + uid));
@@ -188,6 +164,7 @@ describe("公开配置", () => {
       "navMenu",
       "oauthProviders",
       "passwordResetEnabled",
+      "railVisible",
       "registrationEnabled",
       "registrationMode",
       "rewardEnabled",
@@ -213,8 +190,7 @@ describe("站点设置：读", () => {
     assert.equal(admin.statusCode, 200);
     const payload = JSON.parse(admin.body);
     assert.ok(Array.isArray(payload.catalog), "要带目录，前端据此渲染表单");
-    // 数点的是「目录与设置值一一对应」，不是某个魔法数字：新增设置项时只改这里
-    // 会让每次加功能都得改测试，而真正要守住的是两份清单不脱节。
+    // 断言目录与设置值一一对应，不是某个魔法数字；新增设置项时只改这里。
     assert.equal(Object.keys(payload.settings).length, payload.catalog.length);
     assert.ok(Array.isArray(payload.categories), "分组名也要由后端给，前端不许另写一份");
     for (const definition of payload.catalog) {
@@ -253,6 +229,23 @@ describe("站点设置：写", () => {
     // 失败后必须一个字都没写进去：读回来的还是默认值。
     const payload = JSON.parse((await read("s_admin", "/api/admin/settings")).body);
     assert.equal(payload.settings["content.minPostLength"], 2);
+  });
+
+  test("关掉首页右栏，公开配置跟着变 false，改回后恢复", async () => {
+    await setSettingsOk({ "site.railVisible": false });
+    const off = JSON.parse((await read(null, "/api/public/config")).body);
+    assert.equal(off.railVisible, false, "前台靠这一项决定渲染不渲染 aside");
+
+    await setSettingsOk({ "site.railVisible": true });
+    const on = JSON.parse((await read(null, "/api/public/config")).body);
+    assert.equal(on.railVisible, true);
+  });
+
+  test("没存过这一项时按显示处理（历史站点行为不变）", async () => {
+    // 删行 = 回到默认。库里没有这一项时不能变成「隐藏」，否则升级后所有站点右栏凭空消失。
+    await db.execute(sql.raw("delete from site_settings where key = 'site.railVisible'"));
+    const config = JSON.parse((await read(null, "/api/public/config")).body);
+    assert.equal(config.railVisible, true);
   });
 
   test("改站点标题，公开配置立刻反映", async () => {
@@ -319,8 +312,7 @@ describe("站点设置：写", () => {
         password: PASSWORD,
       },
     });
-    // 仅邀请是 422 而不是 403：请求缺的是「邀请码」这个字段，
-    // 挡回的话术要让人知道该去补什么，而不是说站点不招人。
+    // 仅邀请模式返回 422 而非 403：缺的是邀请码字段，话术要指出补什么。
     assert.equal(invited.statusCode, 422);
     assert.ok(invited.body.includes("邀请"), "仅邀请模式要说明需要邀请，而不是说站点关了");
 

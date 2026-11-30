@@ -45,7 +45,7 @@ const SelectContent = React.forwardRef<
       sideOffset={sideOffset}
       className={cn(
         "relative z-50 max-h-72 min-w-[8rem] overflow-hidden rounded-md border border-border bg-popover text-popover-foreground shadow-lg",
-        "data-[state=open]:animate-pop-in data-[state=closed]:animate-pop-out data-[side=bottom]:animate-pop-in",
+        "fds-popper-origin fds-float",
         className,
       )}
       {...props}

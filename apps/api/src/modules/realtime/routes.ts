@@ -1,29 +1,20 @@
 import type { FastifyInstance } from "fastify";
 import { requireUser } from "../auth/routes.ts";
-import { openConnection, onlineUserIds, publishToUsers } from "../../lib/sse.ts";
+import { openConnection, onlineUserIds, publishToUsers, setOnDisconnect } from "../../lib/sse.ts";
 import { db } from "../../db/client.ts";
 import { users } from "../../db/schema.ts";
 import { inArray } from "drizzle-orm";
 
-/**
- * 实时事件流（SSE）。
- *
- * 为什么是 SSE 不是 WebSocket：我们只需要「服务端 → 客户端」单向推送，
- * 双向能力换不来任何东西，而 WebSocket 要自己写重连、心跳、upgrade 头，
- * 经过反向代理时配置面也更大。EventSource 自带断线重连。
- */
+/** 实时事件流用 SSE：只需单向推送，EventSource 自带断线重连且反代配置面更小。 */
 
 export async function realtimeRoutes(app: FastifyInstance): Promise<void> {
+  setOnDisconnect(() => {
+    void pushPresenceToAll();
+  });
   app.get("/api/events", async (request, reply) => {
     const user = await requireUser(request);
 
-    /**
-     * 必须交出自己的 raw 流。
-     *
-     * Fastify 默认会等 handler 返回后接管响应；一旦返回了，它就不知道这条
-     * 连接还要持续写。所以这里要 reply.hijack() 明确说「这条响应归我管」，
-     * 之后 Fastify 既不参与写，也不会在某个时刻把它关掉。
-     */
+    /** 必须 reply.hijack() 交出 raw 流，否则 Fastify 会在 handler 返回后接管响应。 */
     reply.hijack();
     openConnection(reply, user.id);
 

@@ -7,12 +7,7 @@ import { boards, users } from "../apps/api/src/db/schema.ts";
 import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { createSession } from "../apps/api/src/lib/session.ts";
 
-/**
- * GET /posts/:id 与「条目进全局检索」。
- *
- * 前者要证明两件事：公开可达、且隐藏楼层 / 已删主题下的楼层一律当作不存在。
- * 后者要证明条目挂在检索第一页，而草稿不会被搜到 —— 草稿箱敞开比搜不到更糟。
- */
+/** 楼层详情与全局检索：隐藏/已删楼层视为不存在，草稿不可被搜到。 */
 
 const PASSWORD = "test-password-12345";
 const PREFIX = "pd_";

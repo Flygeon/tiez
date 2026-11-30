@@ -1,20 +1,7 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import { env } from "../../env.ts";
 
-/**
- * 敏感设置项的落库加密。
- *
- * 为什么不是哈希：这些值要能取回明文（拿它去连 SMTP、去跟 GitHub 换 token），
- * 单向哈希在这里没有意义。所以用对称加密，密钥由环境变量提供、不落库 ——
- * 单独泄露一份数据库备份，不足以拿到里面的第三方凭据。
- *
- * 为什么自己写这三十行：AES-256-GCM 是 node:crypto 的标准原语，
- * 「加密」这个动作本身没有需要引库的业务复杂度；引一层包装库反而会
- * 把密钥派生方式藏进别人的默认值里。
- *
- * 密文格式：v1.<iv>.<tag>.<ciphertext>，三段都是 base64url。
- * 带版本号是为了将来换算法时能同时读旧格式，而不是一次全量重加密。
- */
+/** 敏感设置用 AES-256-GCM 对称加密落库，密钥来自环境变量，密文格式 v1.<iv>.<tag>.<ciphertext>。 */
 
 const VERSION = "v1";
 const HKDF_SALT = "tiez-settings";
@@ -37,10 +24,7 @@ export function encryptSecret(plain: string): string {
   ].join(".");
 }
 
-/**
- * 解密。解不开返回 null —— 调用方据此把这一项当作「未配置」，
- * 而不是抛错让整个设置页打不开（换过密钥的部署会立刻撞上这种情况）。
- */
+/** 解密失败返回 null，调用方据此当作「未配置」而不是让设置页打不开。 */
 export function decryptSecret(stored: string): string | null {
   const parts = stored.split(".");
   if (parts.length !== 4 || parts[0] !== VERSION) return null;
@@ -57,13 +41,7 @@ export function decryptSecret(stored: string): string | null {
   }
 }
 
-/**
- * 一项敏感设置的对外状态。
- *
- * broken 单独成一态：密钥换过之后，密文还在库里但解不开。这时候既不能
- * 说「已配置」（实际用不了），也不能当「未配置」一删了之（管理员看不出
- * 为什么邮件突然发不出去）。后台据此提示「需要重新填写」。
- */
+/** 一项敏感设置的对外状态：broken 表示密文在库里但解不开，需重新填写。 */
 export type SecretState = "unset" | "set" | "broken";
 
 export function secretStateOf(stored: unknown): SecretState {

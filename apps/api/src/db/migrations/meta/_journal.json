@@ -190,6 +190,111 @@
       "when": 1795015825493,
       "tag": "0026_eager_slayback",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1795022220000,
+      "tag": "0027_thread_views",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1795322220000,
+      "tag": "0028_user_member_no",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1795325820000,
+      "tag": "0029_email_nullable",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1795623075740,
+      "tag": "0030_amused_punisher",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1795700000000,
+      "tag": "0031_bookmarks_and_email_notify",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1795800000000,
+      "tag": "0032_progression_quests_achievements",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1795900000000,
+      "tag": "0033_points_trust_lottery_gates",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796000000000,
+      "tag": "0034_thread_number",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796100000000,
+      "tag": "0035_drop_entries",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1796200000000,
+      "tag": "0036_drop_titles",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1796300000000,
+      "tag": "0037_follows",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1796400000000,
+      "tag": "0038_index_cleanup",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1796500000000,
+      "tag": "0039_community_features",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796600000000,
+      "tag": "0040_shop_items",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1796700000000,
+      "tag": "0041_shop_effects",
+      "breakpoints": true
     }
   ]
 }

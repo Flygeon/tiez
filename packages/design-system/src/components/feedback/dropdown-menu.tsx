@@ -11,7 +11,7 @@ export const DropdownMenuRadioGroup = DropdownMenuPrimitive.RadioGroup;
 const panel = [
   "z-50 min-w-[9rem] overflow-hidden rounded-lg border border-border bg-popover p-1",
   "text-popover-foreground shadow-lg",
-  "data-[state=open]:animate-pop-in data-[state=closed]:animate-pop-out",
+  "fds-popper-origin fds-float",
 ].join(" ");
 
 export const DropdownMenuContent = React.forwardRef<

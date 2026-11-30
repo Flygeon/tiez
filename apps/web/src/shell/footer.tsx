@@ -8,22 +8,9 @@ import {
   type FooterIconName,
 } from "@/lib/footer";
 
-/**
- * 站点页脚。
- *
- * 内容全部来自后台设置：分栏链接、社交图标、版权署名、备案 HTML，
- * 显示范围（所有页面 / 只在首页 / 关闭）也由后台决定 —— 页脚占的是
- * 每页底部的空间，是否要它由站点主人说了算，不由这里写死。
- *
- * 只有一栏时铺整行而不是留三分之二的空白：管理员只配了一个「关于」，
- * 就该看到一行居中的链接，而不是一条歪在左边的内容。
- */
+/** 站点页脚内容与显示范围全部来自后台设置；只有一栏时铺整行 */
 
-/**
- * 图标清单只收 lucide 里确实存在的品牌近似图标：
- * GitHub 用 Code2、X / Twitter 用 AtSign —— lucide 已移除品牌图标，
- * 与其从别处拉一个 logo，不如用语义相近的通用图标。
- */
+/** 图标只用 lucide 的语义近似项：lucide 已移除品牌图标 */
 const ICONS: Record<FooterIconName, LucideIcon> = {
   github: Code2,
   twitter: AtSign,
@@ -67,7 +54,17 @@ export function Footer() {
         <div className="flex flex-col gap-8 md:flex-row md:justify-between">
           {description ? (
             <div className="max-w-xs space-y-1">
-              <p className="font-semibold text-foreground">{config.siteTitle}</p>
+              <div className="flex items-center gap-2">
+                {config.logoUrl ? (
+                  <img
+                    src={config.logoUrl}
+                    alt=""
+                    aria-hidden
+                    className="size-5 shrink-0 rounded-sm object-contain"
+                  />
+                ) : null}
+                <p className="font-semibold text-foreground">{config.siteTitle}</p>
+              </div>
               <p className="text-xs leading-relaxed">{description}</p>
             </div>
           ) : null}
@@ -76,7 +73,7 @@ export function Footer() {
             <div className="grid grid-cols-2 gap-8 md:grid-cols-4">
               {columns.map((column) => (
                 <div key={column.title} className="space-y-2">
-                  <p className="text-xs font-semibold uppercase tracking-wide text-foreground">
+                  <p className="text-xs font-semibold text-foreground">
                     {column.title}
                   </p>
                   <ul className="space-y-1.5">
@@ -130,11 +127,7 @@ export function Footer() {
             © {year} {copyrightName}
           </p>
           {html ? (
-            /*
-              footerHtml 是管理后台填的 HTML，服务端出口已经过 sanitize-html
-              （标签白名单 + 只放行 http/https/mailto，链接补 rel="nofollow ugc noopener"），
-              所以这里直接插入，不再自己写一遍清洗 —— 两处清洗规则早晚会不一致。
-            */
+            /* footerHtml 已由服务端 sanitize-html 清洗，这里直接插入，不再重复清洗 */
             <div
               className="flex flex-col gap-1 md:items-end"
               dangerouslySetInnerHTML={{ __html: html }}

@@ -6,20 +6,7 @@ import { boards, users } from "../apps/api/src/db/schema.ts";
 import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { buildServer } from "../apps/api/src/server.ts";
 
-/**
- * 积分账本的集成测试。
- *
- * **为什么要它**：积分是可被用户套利的数字 —— 重复点赞、连续签到、
- * 打赏给自己，每一种都能刷。这些规则错了不会抛异常，只会安静地多发钱，
- * 而多发出去的钱删不回来。所以每一条规则都要有断言盯着。
- *
- * **为什么必须用真数据库**：账本的正确性全靠事务与唯一约束
- * （check_ins 的主键、currency_accounts 的唯一索引、带条件的 UPDATE）。
- * mock 掉数据库，测的就不是这套机制了。
- *
- * 清理复用 admin-settings.test.mjs 的约定：handle 前缀 c\_%，
- * 串行跑（package.json 的 --test-concurrency=1）避免跨文件互删。
- */
+/** 积分账本：重复点赞/连续签到/自赏都可能刷分，且正确性依赖事务与唯一约束。 */
 
 const PASSWORD = "test-password-12345";
 
@@ -183,15 +170,13 @@ describe("钱包与自动加分", () => {
   test("同一层反复点赞只加一次分，取消也不扣", async () => {
     await setSettings({ "currency.earnOnLike": 1 });
 
-    // 首楼才是 c_alice 的楼层（发主题的人）。用 c_bob 发的回复去测「别人的楼被赞」，
-    // 作者就是 c_bob 自己 —— 那正好落进「自己赞自己不加分」的分支里，测不出想去重的东西。
+    // 首楼才是 c_alice 的楼；用 c_bob 的回复会落进「自赞不加分」分支，测不出想去重的行为。
     const created = await createThread("c_alice", "积分点赞去重主题");
     const postId = created.postId;
 
     const before = await balanceOf("c_alice");
 
-    // 第一轮：从没赞过 → 赞，这一次应该加分。
-    // 之后的重放（重复 true、取消再赞）都不该再产生一笔 —— 加分只在「无 → 有」的跳变上发生。
+    // 只有「无→有」的跳变加分，重复 true、取消再赞都不再产生一笔。
     for (let i = 0; i < 3; i += 1) {
       await write("c_bob", "PUT", `/api/posts/${postId}/reaction`, { pressed: true });
       await write("c_bob", "PUT", `/api/posts/${postId}/reaction`, { pressed: false });

@@ -6,18 +6,7 @@ import { boards, users } from "../apps/api/src/db/schema.ts";
 import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { buildServer } from "../apps/api/src/server.ts";
 
-/**
- * 头衔的集成测试。
- *
- * **为什么要它**：头衔是「按活跃度自动解锁的标签」，判定发生在三条路径上 ——
- * 定时刷新（trust.ts）、用户手选（PATCH /api/users/me）、管理员改门槛。
- * 三者只要有一处算错，用户看到的就是「我明明够格却没有这个头衔」
- * 或者更糟的「我够不着却能选上」。这两种都不会抛异常，只能靠断言盯住。
- *
- * **为什么自己建头衔而不是用种子**：种子头衔（新人/常客/元老）的门槛是产品设定，
- * 改动它们会让别的测试文件与真实站点都跟着变。这里只建 t- 前缀的临时头衔，
- * 并在 after 里删掉。
- */
+/** 头衔：定时刷新/手选/改门槛三条路径的判定，自建 t- 前缀头衔避免动种子。 */
 
 const PASSWORD = "test-password-12345";
 const TITLE_SLUG = "t-helper";
@@ -204,8 +193,7 @@ describe("头衔：选", () => {
     assert.equal(picked.statusCode, 200, picked.body);
     assert.equal(JSON.parse(picked.body).user.title.name, "测试头衔");
 
-    // 选回自动：null 是「按活跃度算」，不是「没有头衔」。
-    // 自动会挑门槛最高的那个已解锁头衔，刚建的这个零门槛头衔权重更高，所以落回它而不是新人。
+    // 选回自动：null 表示按活跃度算，自动取门槛最高的已解锁头衔。
     const reset = await write("t_member", "PATCH", "/api/users/me", { titleId: null });
     assert.equal(reset.statusCode, 200, reset.body);
     assert.equal(JSON.parse(reset.body).user.title.slug, TITLE_SLUG);

@@ -193,9 +193,7 @@ export function EditorToolbar({
               variant="ghost"
               size="sm"
               className="h-8 gap-1 px-2 text-xs font-medium press-flat"
-              // Visible label is "正文"; the accessible name must contain it
-              // (axe `label-content-name-mismatch`), so the block name leads
-              // and the control's purpose follows.
+              // 可访问名必须含可见文本「正文」（axe label-content-name-mismatch），故块名在前
               aria-label="正文 段落样式"
             >
               <Heading2 className="size-4" />

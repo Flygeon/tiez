@@ -2,13 +2,7 @@ import * as React from "react";
 import { ArrowUpRight } from "lucide-react";
 import { cn } from "../../lib/utils";
 
-/**
- * ArticleCard — the FDS editorial/blog pattern.
- *
- * Composed from tokens only: no local colors, no local radii. Every surface
- * (media well, border, hover tint) resolves through --card-* so a brand
- * re-theme changes the pattern without touching this file.
- */
+/** 只用 --card-* token 组合：媒体槽、边框、悬停底色，无本地颜色与圆角 */
 
 export interface ArticleCardProps
   extends Omit<React.AnchorHTMLAttributes<HTMLAnchorElement>, "title"> {
@@ -64,9 +58,7 @@ export const ArticleCard = React.forwardRef<HTMLAnchorElement, ArticleCardProps>
         className={cn(
           // Square corners are a brand decision, token-backed by --radius-card.
           "group relative flex overflow-hidden rounded-card border border-card-border bg-card",
-          // The whole card is one link-sized surface, so the shared `lift`
-          // utility owns the transform, shadow, border and background
-          // transitions — adding transition-* utilities here would race it.
+          // 整张卡是一个链接面，transform/阴影/边框/背景过渡都归共享的 lift，再写 transition-* 会打架
           "lift",
           "hover:border-border-strong hover:bg-card-hover",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
@@ -197,8 +189,7 @@ export function ArticleCardGrid({
         columns === 2 && "grid-cols-1 sm:grid-cols-2",
         columns === 3 && "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3",
         columns === 4 && "grid-cols-1 sm:grid-cols-2 lg:grid-cols-4",
-        // .fds-stagger caps itself at twelve children and collapses under
-        // prefers-reduced-motion, so this stays a pure opt-in.
+        // .fds-stagger 自身限 12 个子项且在 prefers-reduced-motion 下收拢，这里只是开关
         stagger && "fds-stagger",
         className,
       )}

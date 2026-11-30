@@ -6,21 +6,7 @@ import { users } from "../apps/api/src/db/schema.ts";
 import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { buildServer } from "../apps/api/src/server.ts";
 
-/**
- * 审计日志的保留与清理。
- *
- * **为什么要它**：清理是一次真正的 DELETE，而 audit_logs 上有触发器禁止删除 ——
- * 唯一被允许的路径是「在一个设了 tiez.audit_purge = 'on' 的事务里删」。
- * 这条闸门如果哪天被摘掉，整套留痕就只是一种建议；
- * 而如果清理本身写错（算错 cutoff），删掉的就是还在追诉期内的记录，
- * 且没有任何东西会提醒你删多了。
- *
- * **为什么造数据只能 INSERT**：audit_logs 的触发器对 UPDATE / DELETE 一律拒绝，
- * 想造一条「400 天前」的记录，只能插入时就把 created_at 写成过去。
- *
- * **为什么清理测试会删掉全库的旧记录**：prune 按 cutoff 删，不区分是谁写的。
- * 测试库里除了本文件造的旧行，别的行都是刚写的，所以它们不受影响。
- */
+/** 审计日志清理：audit_logs 触发器只允许在 tiez.audit_purge='on' 的事务里删，cutoff 算错会静默删掉保留期内记录。 */
 
 const PASSWORD = "test-password-12345";
 
@@ -70,12 +56,7 @@ async function insertAudit(action, age) {
   return rows.rows[0].id;
 }
 
-/**
- * 断言这次操作被 audit_logs 的触发器挡下。
- *
- * drizzle 会把数据库原始报错包成 "Failed query: ..."，原始文案在 cause 里，
- * 所以两处都要看 —— 只看外层的话，assert 会退化成「反正报错了就算过」。
- */
+/** 断言操作被 audit_logs 触发器拒绝；drizzle 把原始文案包进 cause，外层与 cause 都要看。 */
 async function assertBlockedByTrigger(operation) {
   let caught = null;
   try {
@@ -88,13 +69,7 @@ async function assertBlockedByTrigger(operation) {
   assert.match(text, /只允许插入/, "拒绝理由要指向「只允许插入」：" + text);
 }
 
-/**
- * 清场。
- *
- * 审计行本身不能直接 DELETE（触发器拦着），所以这里走唯一被允许的路：
- * 在一个 set local tiez.audit_purge = 'on' 的事务里删。
- * 只删本文件造的 action（都叫 test.*），不碰其他测试与真实数据。
- */
+/** 清场：审计行只能在 tiez.audit_purge='on' 的事务里删，只删本文件造的 test.* 行。 */
 async function cleanup() {
   const uid = "(select id from users where handle like 'a\\_%')";
   await db.transaction(async (tx) => {

@@ -1,6 +1,5 @@
 import {
   Avatar,
-  Badge,
   Button,
   Input,
   Segmented,
@@ -238,10 +237,6 @@ export function StatGrid({ items }: { items: { label: string; value: string }[] 
       ))}
     </div>
   );
-}
-
-export function CategoryPill({ children }: { children: ReactNode }) {
-  return <Badge variant="outline">{children}</Badge>;
 }
 
 export { Separator };

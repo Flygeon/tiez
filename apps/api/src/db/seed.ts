@@ -1,17 +1,10 @@
 import { sql } from "drizzle-orm";
+import { renderMarkdown } from "../lib/content.ts";
 import { tokenizeForSearch } from "../lib/tokens.ts";
 import { closeDb, db, pingDb } from "./client.ts";
 import { boards, posts, tags, threadTags, threads, users } from "./schema.ts";
 
-/**
- * 开发用种子数据。可重复执行：每次先清空业务表再灌一遍。
- *
- * 清空用 truncate ... cascade + restart identity，不用 delete：delete 不会递减
- * 自增序列，反复灌种子会让 bigserial 的 id 一路飙到看不出规律。
- *
- * 这里不写 argon2 哈希——种子用户不用于登录，password_hash 填一个不可解析的
- * 占位串，任何登录尝试都会在 verify 阶段失败，而不是意外绕过。
- */
+/** 开发种子数据，可重复执行：truncate ... restart identity 清表，密码哈希填不可解析占位串 */
 const PLACEHOLDER_PASSWORD = "!seed-no-login";
 
 interface BoardSeed {
@@ -325,13 +318,7 @@ async function seed(): Promise<void> {
         viewCount: seedThread.views,
         createdAt,
         lastPostedAt: createdAt,
-        /**
-         * 分词必须和 API 走同一个函数。
-         *
-         * 生成列 search_vector 只读这两列，种子写空串的话这些主题在检索里
-         * 永远不出现——而「种子数据搜不到」这种缺陷在开发期极难被发现，
-         * 因为列表页看起来一切正常。
-         */
+        /** titleTokens/bodyTokens 必须走与 API 相同的分词函数，否则种子主题在检索里永不出现 */
         titleTokens: tokenizeForSearch(seedThread.title),
         bodyTokens: tokenizeForSearch(seedThread.body),
       })
@@ -339,14 +326,18 @@ async function seed(): Promise<void> {
 
     if (!thread) throw new Error("主题插入失败");
 
+    /** 种子正文本身就是 Markdown（空行分段），渲染走与线上同一条路径。 */
+    const bodyOf = (markdown: string) => {
+      const { html, text } = renderMarkdown(markdown);
+      return { bodyMd: markdown, bodyHtml: html, bodyText: text };
+    };
+
     const postRows = [
       {
         threadId: thread.id,
         authorId,
         floor: 1,
-        bodyMd: seedThread.body,
-        bodyHtml: `<p>${seedThread.body.replaceAll("\n\n", "</p><p>")}</p>`,
-        bodyText: seedThread.body,
+        ...bodyOf(seedThread.body),
         createdAt,
       },
       ...seedThread.replies.map((reply, index) => {
@@ -356,9 +347,7 @@ async function seed(): Promise<void> {
           threadId: thread.id,
           authorId: replyAuthorId,
           floor: index + 2,
-          bodyMd: reply.body,
-          bodyHtml: `<p>${reply.body.replaceAll("\n\n", "</p><p>")}</p>`,
-          bodyText: reply.body,
+          ...bodyOf(reply.body),
           createdAt: new Date(createdAt.getTime() + (index + 1) * 600_000),
         };
       }),

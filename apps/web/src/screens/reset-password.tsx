@@ -14,13 +14,7 @@ import {
 import { useLocation } from "preact-iso";
 import { ApiError, apiSend } from "@/lib/api";
 
-/**
- * 用邮件里的令牌设置新密码。
- *
- * 令牌来自查询串，所以这一屏可以匿名打开（另一台设备上登录不了，正是常见场景）。
- * 换完密码服务端会把所有会话踢掉 —— 这一点要写在提示里，
- * 否则用户会以为自己刚刚被陌生人登出了。
- */
+/** 令牌来自查询串所以能匿名打开；换完密码会踢掉全部会话，提示里必须写明 */
 export function ResetPasswordScreen() {
   const { route, query } = useLocation();
   const token = query?.token ?? "";

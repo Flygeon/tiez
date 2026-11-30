@@ -7,27 +7,16 @@ import { notFound } from "../../lib/errors.ts";
 import { env } from "../../env.ts";
 import { getSettings } from "../settings/service.ts";
 
-/**
- * Atom 订阅。
- *
- * **用 feed 库生成，不手写字符串拼接**（准则十三）。
- * XML 里一个没转义的 & 就能让整份 feed 在别人的阅读器里解析失败，
- * 而这类错误只会在别人的客户端里出现 —— 我们自己的页面上看不到。
- * feed 库负责转义、日期格式（RFC 3339）与 atom:link 自引用。
- */
+/** Atom 订阅用 feed 库生成：XML 转义与日期格式手写会在别人的阅读器里出错。 */
 
-/**
- * 站点基址。feed 里的 link 必须是绝对 URL。
- *
- * 优先用后台填的站点地址：反代、CDN、换域名之后 WEB_ORIGIN 可能还是内网地址，
- * 而站点地址是运维明确写下来的对外地址。没填才退回 WEB_ORIGIN。
- */
+/** 站点基址优先用后台填写的对外地址，没填才退回 WEB_ORIGIN。 */
 function baseUrl(siteUrl: string): string {
   return (siteUrl || env.WEB_ORIGIN).replace(/\/$/, "");
 }
 
 interface FeedThread {
   id: string;
+  number: number;
   title: string;
   createdAt: Date;
   lastPostedAt: Date;
@@ -44,6 +33,7 @@ async function recentThreads(boardSlug: string | null, limit = 30): Promise<Feed
   const rows = await db
     .select({
       id: threads.id,
+      number: threads.number,
       title: threads.title,
       createdAt: threads.createdAt,
       lastPostedAt: threads.lastPostedAt,
@@ -89,7 +79,7 @@ function buildFeed(
   });
 
   for (const row of rows) {
-    const url = options.base + "/t/" + row.id;
+    const url = options.base + "/t/" + row.number;
     feed.addItem({
       title: row.title,
       id: url,

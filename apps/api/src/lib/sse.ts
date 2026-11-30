@@ -1,15 +1,14 @@
 import type { FastifyReply } from "fastify";
 
-/**
- * SSE 连接表。
- *
- * **这是单进程的**。连接存在内存里，多实例部署时每个进程只知道自己那部分连接 ——
- * 用户 A 连在实例 1、用户 B 连在实例 2 时，B 发的消息不会推给 A。
- * 要横向扩容必须换成 Postgres LISTEN/NOTIFY 或 Redis 广播。
- * 这条限制写在这里、也写进 README，不假装它是可扩容方案。
- */
+/** 连接表只在单进程内存里，多实例部署跨实例推不到，横向扩容必须换 LISTEN/NOTIFY 或 Redis */
 
-type EventName = "notification" | "post" | "presence" | "ping";
+type EventName = "notification" | "post" | "message" | "presence" | "ping";
+
+let onDisconnect: (() => void) | null = null;
+
+export function setOnDisconnect(handler: () => void): void {
+  onDisconnect = handler;
+}
 
 interface Connection {
   reply: FastifyReply;
@@ -24,14 +23,7 @@ export const PING_INTERVAL_MS = 25_000;
 const byUser = new Map<string, Set<Connection>>();
 const all = new Set<Connection>();
 
-/**
- * 建立一条连接。
- *
- * 响应头里的三行都不是可选的：
- *   Content-Type: text/event-stream   —— 浏览器据此启用 EventSource 解析
- *   Cache-Control: no-transform       —— 不让中间层压缩/改写（压缩会把流攒成块）
- *   X-Accel-Buffering: no             —— nginx 默认缓冲响应，漏了它前端会一次收到一大坨
- */
+/** 三个响应头都不可省：X-Accel-Buffering: no 关掉 nginx 缓冲，否则前端会一次收到一大坨 */
 export function openConnection(reply: FastifyReply, userId: string): void {
   const res = reply.raw;
   res.writeHead(200, {
@@ -50,8 +42,7 @@ export function openConnection(reply: FastifyReply, userId: string): void {
   else byUser.set(userId, new Set([conn]));
   all.add(conn);
 
-  // 客户端关闭页面 / 网络断开时清理。不清理的话 Map 会一直涨，
-  // 而且每次广播都会向一个死连接写一次。
+  // 客户端关闭页面或网络断开时清理，否则 Map 一直涨且每次广播都写一个死连接
   reply.request.raw.on("close", () => closeConnection(conn));
 }
 
@@ -60,15 +51,13 @@ function closeConnection(conn: Connection): void {
   const set = byUser.get(conn.userId);
   if (!set) return;
   set.delete(conn);
-  if (set.size === 0) byUser.delete(conn.userId);
+  if (set.size === 0) {
+    byUser.delete(conn.userId);
+    onDisconnect?.();
+  }
 }
 
-/**
- * 向单条连接写一个事件。
- *
- * 写失败说明连接已经断了（客户端崩溃、网络黑洞），此时必须清理，
- * 否则这个连接会一直留在表里，每次广播都抛一次异常。
- */
+/** 写失败说明连接已断，必须清理，否则它会一直留在表里，每次广播都抛一次异常 */
 function write(conn: Connection, event: EventName, data: unknown): boolean {
   try {
     conn.reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -95,21 +84,9 @@ export function onlineUserIds(): string[] {
   return [...byUser.keys()];
 }
 
-export function connectionCount(): number {
-  return all.size;
-
-}
-
-/**
- * 心跳。
- *
- * 两个作用：让中间设备别把空闲连接掐掉；顺带清理半死连接 ——
- * 写 ping 失败的那些会被 write() 内部的 catch 清掉。
- * 由 server 在启动时挂一个 setInterval，关闭时 clear。
- */
+/** 心跳既让中间设备别掐掉空闲连接，也顺带清掉写 ping 失败的半死连接 */
 export function heartbeat(): void {
-  // 对所有连接都发 ping；写得失败的会被 write() 内部清掉，
-  // 这本身就是半死连接的检测机制 —— 不需要先按 lastSeenAt 分流。
+  // 对所有连接都发 ping，写失败即半死连接，不需要先按 lastSeenAt 分流
   for (const conn of [...all]) {
     write(conn, "ping", {});
   }

@@ -33,7 +33,7 @@ export const Progress = React.forwardRef<HTMLDivElement, ProgressProps>(
           <div className="h-full w-1/3 rounded-full bg-primary animate-progress-sweep" />
         ) : (
           <div
-            className="h-full rounded-full bg-primary transition-[width] duration-[var(--duration-base)] ease-[var(--ease-out-quad)]"
+            className="fds-progress-grow h-full rounded-full bg-primary transition-[width] duration-[var(--duration-base)] ease-[var(--ease-out-quad)]"
             style={{ width: `${pct}%` }}
           />
         )}

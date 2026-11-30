@@ -1,11 +1,4 @@
-/**
- * 数据库错误的判定。
- *
- * 为什么单独放在这里：drizzle 把驱动抛出的错误包了一层（DrizzleQueryError），
- * 真正的 pg 错误码在 error.cause 上，甚至再深一层。各处自己写
- * `error.code === "23505"` 会漏掉外层包装，于是「重名」变成 500 而不是 409 ——
- * 用户看到的是「服务器出错了」，也没人知道该改哪个字段。
- */
+/** drizzle 把驱动错误包了一层，真正的 pg 错误码在 error.cause 上甚至更深，必须顺着 cause 链找 */
 function collectCauses(error: unknown): unknown[] {
   const chain: unknown[] = [];
   let current: unknown = error;

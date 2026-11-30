@@ -26,6 +26,8 @@ import {
   SelectTrigger,
   SelectValue,
   Skeleton,
+  Spinner,
+  Switch,
   Table,
   TableBody,
   TableCell,
@@ -34,40 +36,350 @@ import {
   TableRow,
   Textarea,
 } from "@flygeon/design-system";
-import { Coins, Plus } from "lucide-react";
+import { Coins, Pencil, Plus, Trash2 } from "lucide-react";
 import { ApiError } from "@/lib/api";
 import { useAdminUsers } from "@/features/search/queries";
+import type { ShopEffect, ShopItem } from "@/lib/types";
+import { SHOP_EFFECT_LABELS } from "@/lib/shop";
+import {
+  useAdminShopItems,
+  useDeleteShopItem,
+  useSaveShopItem,
+} from "@/features/community/queries";
 import {
   useAdjustBalance,
   useAdminCurrencies,
-  useAdminTiers,
   useAdminTransactions,
   useDeleteCurrency,
-  useDeleteTier,
   useSaveCurrency,
-  useSaveTier,
   type AdminCurrencyItem,
-  type AdminTierItem,
 } from "@/features/currency/queries";
 
-/**
- * 积分后台。
- *
- * 四块：货币（有几种、叫什么、谁在用）、等级档位、手动增减、全站流水。
- * 规则类的东西（发帖加多少、签到加多少、打赏上下限）不在这里 ——
- * 它们是站点设置里的普通设置项，跟着站点设置那张表走，免得同一个数字有两个家。
- */
-
-const COLOR_OPTIONS = ["neutral", "primary", "info", "success", "warning"] as const;
+/** 积分后台：货币、商品、手动增减与流水；发帖/打赏这类规则数字仍留在站点设置 */
 
 export function CurrencyPanel() {
   return (
     <div className="mt-4 space-y-4">
       <CurrencyTable />
-      <TierTable />
+      <ShopCard />
       <AdjustCard />
       <TransactionsCard />
     </div>
+  );
+}
+
+/** 商店：商品由后台自定义，增删改都在这里；目前效果只有「主题高亮」 */
+function ShopCard() {
+  const items = useAdminShopItems(true);
+  const remove = useDeleteShopItem();
+  const [editing, setEditing] = useState<ShopItem | "new" | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<ShopItem | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const list = items.data?.items ?? [];
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between gap-2">
+        <CardTitle>商店</CardTitle>
+        <Button size="sm" onClick={() => setEditing("new")}>
+          <Plus />
+          新增商品
+        </Button>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {error ? (
+          <Banner variant="destructive" title="没能完成">
+            {error}
+          </Banner>
+        ) : null}
+        {items.isPending ? <Skeleton className="h-20 w-full" /> : null}
+        {items.isSuccess && list.length === 0 ? <EmptyState title="还没有商品" /> : null}
+        {list.length > 0 ? (
+          <div className="overflow-hidden rounded-card border border-card-border">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>名称</TableHead>
+                  <TableHead>效果</TableHead>
+                  <TableHead>价格</TableHead>
+                  <TableHead>天数</TableHead>
+                  <TableHead>状态</TableHead>
+                  <TableHead>排序</TableHead>
+                  <TableHead>操作</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {list.map((item) => (
+                  <TableRow key={item.id}>
+                    <TableCell>
+                      <div className="text-sm font-medium">{item.title}</div>
+                      <div className="font-mono text-2xs text-subtle-foreground">{item.slug}</div>
+                    </TableCell>
+                    <TableCell className="text-xs">{SHOP_EFFECT_LABELS[item.effect]}</TableCell>
+                    <TableCell className="font-mono text-xs tabular-nums">
+                      {item.price}
+                      <span className="ml-1 text-subtle-foreground">
+                        {item.currencyCode ?? "默认货币"}
+                      </span>
+                    </TableCell>
+                    <TableCell className="font-mono text-xs tabular-nums">{item.durationDays}</TableCell>
+                    <TableCell>
+                      <Badge variant={item.isActive ? "success" : "outline"} size="sm">
+                        {item.isActive ? "上架" : "下架"}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="font-mono text-xs tabular-nums">{item.sortOrder}</TableCell>
+                    <TableCell>
+                      <div className="flex items-center gap-1">
+                        <Button variant="ghost" size="icon-xs" aria-label="编辑商品" onClick={() => setEditing(item)}>
+                          <Pencil />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label="删除商品"
+                          onClick={() => setPendingDelete(item)}
+                        >
+                          <Trash2 />
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        ) : null}
+      </CardContent>
+
+      {editing ? (
+        <ShopItemDialog
+          item={editing === "new" ? null : editing}
+          onClose={() => setEditing(null)}
+          onError={setError}
+        />
+      ) : null}
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        onOpenChange={(next) => {
+          if (!next) setPendingDelete(null);
+        }}
+        title={`删除商品「${pendingDelete?.title ?? ""}」？`}
+        description="删除后商店里不再显示；已经买过的记录与主题高亮不受影响。"
+        confirmLabel="删除"
+        tone="destructive"
+        loading={remove.isPending}
+        onConfirm={() => {
+          if (!pendingDelete) return;
+          remove.mutate(pendingDelete.id, {
+            onSuccess: () => setPendingDelete(null),
+            onError: (e) => {
+              setPendingDelete(null);
+              setError(e instanceof ApiError ? e.message : "删除失败");
+            },
+          });
+        }}
+      />
+    </Card>
+  );
+}
+
+/** 新增/编辑商品。效果目前只有主题高亮，slug 建好后不可改（购买记录按 id 记，slug 只用于识别） */
+function ShopItemDialog({
+  item,
+  onClose,
+  onError,
+}: {
+  item: ShopItem | null;
+  onClose: () => void;
+  onError: (message: string) => void;
+}) {
+  const save = useSaveShopItem(item?.id ?? null);
+  const currencies = useAdminCurrencies(true);
+  const [slug, setSlug] = useState(item?.slug ?? "");
+  const [title, setTitle] = useState(item?.title ?? "");
+  const [description, setDescription] = useState(item?.description ?? "");
+  const [price, setPrice] = useState(String(item?.price ?? 50));
+  const [currencyCode, setCurrencyCode] = useState(item?.currencyCode ?? "default");
+  const [durationDays, setDurationDays] = useState(String(item?.durationDays ?? 3));
+  const [effect, setEffect] = useState<ShopEffect>(item?.effect ?? "thread_highlight");
+  const [codePrefix, setCodePrefix] = useState(item?.codePrefix ?? "TIEZ");
+  const [isActive, setIsActive] = useState(item?.isActive ?? true);
+  const [sortOrder, setSortOrder] = useState(String(item?.sortOrder ?? 0));
+  const [failure, setFailure] = useState<string | null>(null);
+
+  function submit() {
+    setFailure(null);
+    save.mutate(
+      {
+        slug: slug.trim().toLowerCase(),
+        title: title.trim(),
+        description: description.trim(),
+        price: Number(price),
+        currencyCode: currencyCode === "default" ? null : currencyCode,
+        durationDays: Number(durationDays),
+        effect,
+        codePrefix: codePrefix.trim() || "TIEZ",
+        isActive,
+        sortOrder: Number(sortOrder),
+      },
+      {
+        onSuccess: () => onClose(),
+        onError: (e) => {
+          const message = e instanceof ApiError ? e.message : "保存失败，请重试";
+          setFailure(message);
+          onError(message);
+        },
+      },
+    );
+  }
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{item ? "编辑商品" : "新增商品"}</DialogTitle>
+        </DialogHeader>
+        {failure ? <Banner variant="destructive" title="没能保存">{failure}</Banner> : null}
+        <div className="space-y-3 py-2">
+          <Field>
+            <FieldLabel htmlFor="shop-item-slug">标识（小写字母、数字、下划线）</FieldLabel>
+            <Input
+              id="shop-item-slug"
+              value={slug}
+              disabled={Boolean(item)}
+              onInput={(event) => setSlug((event.target as HTMLInputElement).value)}
+            />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="shop-item-title">名称</FieldLabel>
+            <Input
+              id="shop-item-title"
+              value={title}
+              onInput={(event) => setTitle((event.target as HTMLInputElement).value)}
+            />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="shop-item-desc">说明</FieldLabel>
+            <Textarea
+              id="shop-item-desc"
+              rows={2}
+              value={description}
+              onInput={(event) => setDescription((event.target as HTMLTextAreaElement).value)}
+            />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="shop-item-effect">效果</FieldLabel>
+            <Select value={effect} onValueChange={(value) => setEffect(value as ShopEffect)}>
+              <SelectTrigger id="shop-item-effect" className="w-44">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {(Object.keys(SHOP_EFFECT_LABELS) as ShopEffect[]).map((value) => (
+                  <SelectItem key={value} value={value}>
+                    {SHOP_EFFECT_LABELS[value]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+          {effect === "thread_highlight" ? (
+            <FieldHint>买下后给自己的某个主题挂高亮；天数见下面的「高亮天数」。</FieldHint>
+          ) : effect === "redemption_code" ? (
+            <FieldHint>
+              买下后给买家生成一枚兑换码；你在自己的兑换站调用 <code>POST /api/redeem</code>
+              （请求头 <code>X-Redeem-Key</code>，密钥在「站点设置 → 积分」里配）核销。
+            </FieldHint>
+          ) : (
+            <FieldHint>买下后生成一枚一次性邀请码，90 天过期，与后台发的邀请码同一张表。</FieldHint>
+          )}
+          {effect === "redemption_code" ? (
+            <Field>
+              <FieldLabel htmlFor="shop-item-prefix">兑换码前缀</FieldLabel>
+              <Input
+                id="shop-item-prefix"
+                className="w-40"
+                value={codePrefix}
+                onInput={(event) => setCodePrefix((event.target as HTMLInputElement).value)}
+              />
+            </Field>
+          ) : null}
+          <div className="flex flex-wrap gap-3">
+            <Field>
+              <FieldLabel htmlFor="shop-item-price">价格</FieldLabel>
+              <Input
+                id="shop-item-price"
+                type="number"
+                min={1}
+                className="w-32"
+                value={price}
+                onInput={(event) => setPrice((event.target as HTMLInputElement).value)}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="shop-item-currency">货币</FieldLabel>
+              <Select value={currencyCode} onValueChange={setCurrencyCode}>
+                <SelectTrigger id="shop-item-currency" className="w-40">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="default">默认货币</SelectItem>
+                  {(currencies.data?.currencies ?? []).map((currency) => (
+                    <SelectItem key={currency.code} value={currency.code}>
+                      {currency.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="shop-item-days">高亮天数</FieldLabel>
+              <Input
+                id="shop-item-days"
+                type="number"
+                min={1}
+                max={365}
+                className="w-32"
+                disabled={effect !== "thread_highlight"}
+                value={durationDays}
+                onInput={(event) => setDurationDays((event.target as HTMLInputElement).value)}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="shop-item-sort">排序</FieldLabel>
+              <Input
+                id="shop-item-sort"
+                type="number"
+                min={0}
+                className="w-32"
+                value={sortOrder}
+                onInput={(event) => setSortOrder((event.target as HTMLInputElement).value)}
+              />
+            </Field>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <FieldLabel htmlFor="shop-item-active">上架</FieldLabel>
+            <Switch id="shop-item-active" checked={isActive} onCheckedChange={setIsActive} />
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="secondary" onClick={onClose}>
+            取消
+          </Button>
+          <Button variant="primary" disabled={save.isPending} onClick={submit}>
+            {save.isPending ? <Spinner className="size-4" /> : null}
+            保存
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -223,8 +535,7 @@ function CurrencyDialog({
   const [isActive, setIsActive] = useState(true);
   const [openedFor, setOpenedFor] = useState<string | null>(null);
 
-  // 打开时用当前行回填一次。用 key 比较而不是 useEffect：
-  // 弹窗每次打开都应该是这一行的最新值，而不是上一轮留下的输入。
+  // 弹窗每次打开按 key 回填一次，不用 useEffect，避免留下上一轮的输入
   const key = row ? row.code : open ? "__new__" : null;
   if (open && openedFor !== key) {
     setOpenedFor(key);
@@ -313,168 +624,6 @@ function CurrencyDialog({
   );
 }
 
-function TierTable() {
-  const tiers = useAdminTiers(true);
-  const save = useSaveTier(null);
-  const remove = useDeleteTier();
-  const [error, setError] = useState<string | null>(null);
-  const [draft, setDraft] = useState<{ level: string; name: string; minEarned: string; color: string }>({
-    level: "",
-    name: "",
-    minEarned: "0",
-    color: "primary",
-  });
-  const [pendingDelete, setPendingDelete] = useState<AdminTierItem | null>(null);
-
-  function failure(e: unknown) {
-    setError(e instanceof ApiError ? e.message : "操作失败，请重试");
-  }
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>等级档位</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        {error ? (
-          <Banner variant="destructive" title="操作没有完成">
-            {error}
-          </Banner>
-        ) : null}
-
-        {tiers.isPending ? (
-          <Skeleton className="h-24 w-full" />
-        ) : tiers.data?.tiers.length ? (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>等级</TableHead>
-                <TableHead>名称</TableHead>
-                <TableHead>累计获得门槛</TableHead>
-                <TableHead>颜色</TableHead>
-                <TableHead>操作</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {tiers.data.tiers.map((row) => (
-                <TableRow key={row.id}>
-                  <TableCell className="tabular-nums">Lv.{row.level}</TableCell>
-                  <TableCell>{row.name}</TableCell>
-                  <TableCell className="tabular-nums">{row.minEarned}</TableCell>
-                  <TableCell>
-                    <Badge variant="outline">{row.color}</Badge>
-                  </TableCell>
-                  <TableCell>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={(tiers.data?.tiers.length ?? 0) <= 1}
-                      onClick={() => setPendingDelete(row)}
-                    >
-                      删除
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        ) : (
-          <EmptyState title="还没有等级档位" />
-        )}
-
-        <div className="flex flex-wrap items-end gap-2 border-t border-border pt-3">
-          <Field className="w-24">
-            <FieldLabel htmlFor="tier-level">等级</FieldLabel>
-            <Input
-              id="tier-level"
-              inputMode="numeric"
-              value={draft.level}
-              onChange={(event) => setDraft({ ...draft, level: event.currentTarget.value })}
-            />
-          </Field>
-          <Field className="w-40">
-            <FieldLabel htmlFor="tier-name">名称</FieldLabel>
-            <Input
-              id="tier-name"
-              value={draft.name}
-              onChange={(event) => setDraft({ ...draft, name: event.currentTarget.value })}
-            />
-          </Field>
-          <Field className="w-40">
-            <FieldLabel htmlFor="tier-min">累计获得门槛</FieldLabel>
-            <Input
-              id="tier-min"
-              inputMode="numeric"
-              value={draft.minEarned}
-              onChange={(event) => setDraft({ ...draft, minEarned: event.currentTarget.value })}
-            />
-          </Field>
-          <Field className="w-40">
-            <FieldLabel>颜色</FieldLabel>
-            <Select
-              value={draft.color}
-              onValueChange={(value) => setDraft({ ...draft, color: value })}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {COLOR_OPTIONS.map((color) => (
-                  <SelectItem key={color} value={color}>
-                    {color}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
-          <Button
-            disabled={save.isPending}
-            onClick={() => {
-              setError(null);
-              save.mutate(
-                {
-                  level: Number(draft.level),
-                  name: draft.name.trim(),
-                  minEarned: Number(draft.minEarned) || 0,
-                  color: draft.color,
-                },
-                {
-                  onSuccess: () =>
-                    setDraft({ level: "", name: "", minEarned: "0", color: "primary" }),
-                  onError: failure,
-                },
-              );
-            }}
-          >
-            新增
-          </Button>
-        </div>
-      </CardContent>
-
-      <ConfirmDialog
-        open={pendingDelete !== null}
-        onOpenChange={(open) => {
-          if (!open) setPendingDelete(null);
-        }}
-        title="删除这个等级"
-        description={
-          pendingDelete
-            ? `删除 Lv.${pendingDelete.level} 「${pendingDelete.name}」后，落在这一档的人会自动归到下档。`
-            : undefined
-        }
-        confirmLabel="删除"
-        onConfirm={() => {
-          if (!pendingDelete) return;
-          setError(null);
-          remove.mutate(pendingDelete.id, {
-            onSuccess: () => setPendingDelete(null),
-            onError: failure,
-          });
-        }}
-      />
-    </Card>
-  );
-}
 
 function AdjustCard() {
   const currencies = useAdminCurrencies(true);

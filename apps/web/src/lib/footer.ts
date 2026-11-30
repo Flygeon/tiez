@@ -1,13 +1,4 @@
-/**
- * 页脚的数据模型与解析。
- *
- * 站点设置里存的是 JSON 字符串（site.footerColumns / site.footerSocial），
- * 这里负责把它们解析成前端直接能渲染的结构，并给出后台编辑器可选的内置页面
- * 与图标清单。admin 编辑器与 shell 的渲染都从这里取定义，避免两端各写一份。
- *
- * 解析一律「坏数据就跳过」，不让一条脏记录把整站页脚打崩 ——
- * 服务端已经校验过，但历史数据与将来的放宽都可能留下不合规的项。
- */
+/** 页脚数据模型：解析站点设置里的 JSON，坏数据一律跳过，不让脏记录打崩整站页脚 */
 
 export interface FooterLink {
   label: string;
@@ -35,26 +26,14 @@ export interface FooterSocial {
   href: string;
 }
 
-/**
- * 数量上限，与后端 catalog.ts 的 FOOTER_MAX_COLUMNS / FOOTER_MAX_LINKS / FOOTER_MAX_SOCIAL 一致。
- *
- * 后端是硬约束（接口可以被直接调用），这里的副本只用来禁用「添加」按钮。
- * 两侧必须同步改，否则会出现「能点但保存失败」。
- */
+/** 数量上限必须与后端 catalog.ts 一致；后端是硬约束，这里的副本只用于禁用按钮 */
 export const FOOTER_MAX_COLUMNS = 5;
 export const FOOTER_MAX_LINKS = 12;
 export const FOOTER_MAX_SOCIAL = 6;
 
-/**
- * 后台可选的内置页面。
- *
- * 只列真实存在的路由 —— 页脚里挂一个 404 比不挂更糟。
- * 想要「关于」「隐私政策」这类页面，用「自定义链接」指向外部文档，
- * 或者先建好对应路由再加进来。
- */
+/** 后台可选的内置页面只列真实存在的路由 */
 export const FOOTER_PAGES: ReadonlyArray<{ href: string; label: string }> = [
   { href: "/", label: "首页" },
-  { href: "/w", label: "条目" },
   { href: "/search", label: "搜索" },
 ];
 

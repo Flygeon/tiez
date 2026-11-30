@@ -1,51 +1,33 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { db } from "../../db/client.ts";
-import { boards, posts, threads, users } from "../../db/schema.ts";
-import { eq, sql, and } from "drizzle-orm";
+import { boards, posts, tags, threadTags, threads, users } from "../../db/schema.ts";
+import { eq, sql, and, asc, desc, isNull } from "drizzle-orm";
 import { notFound } from "../../lib/errors.ts";
 import { getThreads } from "../thread/service.ts";
 import { findThreadById, listPostsByThread, listTagsForThreads } from "../thread/repo.ts";
 import { getPublicConfig } from "../settings/service.ts";
 import { publicRateLimit } from "../settings/limits.ts";
 
-/**
- * 公开只读接口。
- *
- * 三条必须守住的规则：
- *   1. **只读**。没有写接口，也就没有需要保管的凭据。
- *   2. **只返回白名单字段**。这里刻意不复用内部 service 的完整返回类型 ——
- *      内部响应里带 email、role、trustLevel，那些不该出现在公开出口。
- *   3. **必须限流**。公开端点等于开放扫描入口，每个端点自己声明限额。
- */
+/** 公开只读接口：无写接口、只返白名单字段、每个端点自带限流。 */
 
-/**
- * 公开端点的限流参数。
- *
- * 具体次数来自站点设置（后台可改），默认 60 次/分钟/IP 是
- * 「正常读者够用、脚本扫不动」的量级；详情页按基准的一半走，
- * 因为它的查询最重（要连楼层）。
- */
+/** 公开端点限流参数取自站点设置，默认 60 次/分钟/IP，详情页减半。 */
 const LIMIT_DEFAULT = publicRateLimit();
 const LIMIT_DETAIL = publicRateLimit(0.5);
 
-/**
- * 公开响应统一加缓存头。
- *
- * 让 CDN 与浏览器都能缓存 60 秒：论坛内容的秒级新鲜度不重要，
- * 而公开接口最容易被爬，缓存是唯一能真正减轻数据库压力的手段。
- */
+/** 把 ?limit= 夹到 [1, max]，不信任查询串数字以免一次捞走整表。 */
+function clampPublicLimit(raw: string | undefined, fallback: number, max: number): number {
+  const parsed = Number.parseInt(raw ?? "", 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+  return Math.min(parsed, max);
+}
+
+/** 公开响应统一加 60 秒缓存头，减轻公开接口被爬带来的数据库压力。 */
 function cacheable(reply: FastifyReply, seconds = 60): void {
   reply.header("Cache-Control", `public, max-age=${seconds}`);
 }
 
 export async function publicRoutes(app: FastifyInstance): Promise<void> {
-  /**
-   * 站点配置。
-   *
-   * 给的是页面渲染真正要用的那几项：站点名、描述、地址、关键词、
-   * Logo 与 favicon、页脚（已清洗）、注册方式。email 之类永远不在这里。
-   * 缓存 30 秒比其它公开接口短 —— 改完站点名却要等一分钟才生效是会被投诉的。
-   */
+  /** 站点配置只给渲染要用的项，绝不带 email；缓存 30 秒让改名尽快生效。 */
   app.get("/api/public/config", { config: { rateLimit: LIMIT_DEFAULT } }, async (_request, reply) => {
     const config = await getPublicConfig();
     cacheable(reply, 30);
@@ -59,16 +41,7 @@ export async function publicRoutes(app: FastifyInstance): Promise<void> {
         slug: boards.slug,
         name: boards.name,
         summary: boards.summary,
-        /**
-         * 子查询里必须写 fully-qualified 的列名。
-         *
-         * 直接写 boards.id 会被 Drizzle 展开成裸的 "id"，而子查询里 threads 表
-         * 也有 id 列 —— Postgres 会把它解析成 threads.id，于是比较变成
-         *   threads.board_id = threads.id
-         * 结果恒为假、计数全是 0。实测生成的 SQL 就是：
-         *   ... where threads.board_id = "id" and ...
-         * 写成 boards."id" 才不会歧义。
-         */
+        /** 子查询列必须写 boards."id"：裸 id 会被解析成 threads.id 让计数恒为 0。 */
         threadCount: sql<number>`(select count(*)::int from threads where threads.board_id = boards."id" and threads.status <> 'archived')`,
       })
       .from(boards)
@@ -112,13 +85,7 @@ export async function publicRoutes(app: FastifyInstance): Promise<void> {
     },
   );
 
-  /**
-   * 主题详情。
-   *
-   * **只返回 state = visible 的楼层**：被隐藏的楼层在公开出口里必须消失，
-   * 而不是「返回空正文」。内部接口保留空正文是为了让楼层号不留洞，
-   * 但对外连洞都不该暴露。
-   */
+  /** 主题详情只返回 state = visible 的楼层，被隐藏的楼层对外连空档都不留。 */
   app.get<{ Params: { id: string } }>(
     "/api/public/threads/:id",
     { config: { rateLimit: LIMIT_DETAIL } },
@@ -178,4 +145,125 @@ export async function publicRoutes(app: FastifyInstance): Promise<void> {
       members: userRow?.count ?? 0,
     };
   });
+
+  /**
+   * 标签列表。带 ?q= 时按名称或 slug 模糊检索已存在的标签，给发帖页做候选；
+   * 不带 q 时仍回最热门的若干项（首页右栏在用）。计数都现算，不读 usage_count：软删主题时那一列不会回减。
+   */
+  app.get<{ Querystring: { limit?: string; q?: string } }>(
+    "/api/public/tags",
+    { config: { rateLimit: LIMIT_DEFAULT } },
+    async (request, reply) => {
+      const keyword = (request.query.q ?? "").trim();
+      cacheable(reply);
+
+      if (keyword) {
+        const searchLimit = clampPublicLimit(request.query.limit, 8, 20);
+        const pattern = "%" + keyword.toLowerCase() + "%";
+        const matched = await db
+          .select({
+            slug: tags.slug,
+            name: tags.name,
+            threadCount: sql<number>`count(${threads.id})::int`,
+          })
+          .from(tags)
+          .leftJoin(threadTags, eq(threadTags.tagId, tags.id))
+          .leftJoin(
+            threads,
+            and(
+              eq(threads.id, threadTags.threadId),
+              isNull(threads.deletedAt),
+              sql`${threads.status} <> 'archived'`,
+            ),
+          )
+          .where(sql`lower(${tags.name}) like ${pattern} or lower(${tags.slug}) like ${pattern}`)
+          .groupBy(tags.id, tags.slug, tags.name)
+          .orderBy(desc(sql`count(${threads.id})`), asc(tags.name))
+          .limit(searchLimit);
+
+        return { tags: matched };
+      }
+
+      const limit = clampPublicLimit(request.query.limit, 12, 30);
+
+      const rows = await db
+        .select({
+          slug: tags.slug,
+          name: tags.name,
+          threadCount: sql<number>`count(*)::int`,
+        })
+        .from(threadTags)
+        .innerJoin(tags, eq(threadTags.tagId, tags.id))
+        .innerJoin(threads, eq(threadTags.threadId, threads.id))
+        .where(and(isNull(threads.deletedAt), sql`${threads.status} <> 'archived'`))
+        .groupBy(tags.id, tags.slug, tags.name)
+        .orderBy(desc(sql`count(*)`), asc(tags.name))
+        .limit(limit);
+
+      cacheable(reply);
+      return { tags: rows };
+    },
+  );
+
+  /** 单个标签，不存在时 404 以区分空标签与地址错；计数同样现算。 */
+  app.get<{ Params: { slug: string } }>(
+    "/api/public/tags/:slug",
+    { config: { rateLimit: LIMIT_DEFAULT } },
+    async (request, reply) => {
+      const [tag] = await db
+        .select({ id: tags.id, slug: tags.slug, name: tags.name })
+        .from(tags)
+        .where(sql`lower(${tags.slug}) = lower(${request.params.slug})`)
+        .limit(1);
+      if (!tag) throw notFound("标签不存在");
+
+      const [countRow] = await db
+        .select({ threadCount: sql<number>`count(*)::int` })
+        .from(threadTags)
+        .innerJoin(threads, eq(threadTags.threadId, threads.id))
+        .where(
+          and(
+            eq(threadTags.tagId, tag.id),
+            isNull(threads.deletedAt),
+            sql`${threads.status} <> 'archived'`,
+          ),
+        );
+
+      cacheable(reply);
+      return { tag: { slug: tag.slug, name: tag.name, threadCount: countRow?.threadCount ?? 0 } };
+    },
+  );
+
+  /** 活跃成员按近 30 天可见楼层数算，而非 last_seen_at，且仅给三项公开字段。 */
+  app.get<{ Querystring: { limit?: string } }>(
+    "/api/public/members",
+    { config: { rateLimit: LIMIT_DEFAULT } },
+    async (request, reply) => {
+      const limit = clampPublicLimit(request.query.limit, 8, 20);
+      const since = sql`now() - interval '30 days'`;
+
+      const rows = await db
+        .select({
+          handle: users.handle,
+          displayName: users.displayName,
+          avatarUrl: users.avatarUrl,
+          postCount: sql<number>`count(*)::int`,
+        })
+        .from(posts)
+        .innerJoin(users, eq(posts.authorId, users.id))
+        .where(
+          and(
+            eq(posts.state, "visible"),
+            eq(users.status, "active"),
+            sql`${posts.createdAt} >= ${since}`,
+          ),
+        )
+        .groupBy(users.id, users.handle, users.displayName, users.avatarUrl)
+        .orderBy(desc(sql`count(*)`), asc(users.displayName))
+        .limit(limit);
+
+      cacheable(reply);
+      return { members: rows };
+    },
+  );
 }

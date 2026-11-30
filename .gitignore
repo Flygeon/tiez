@@ -12,6 +12,10 @@ build/
 dist-ssr/
 *.local
 
+# playwright
+test-results/
+playwright-report/
+
 # vite
 .vite/
 *.tsbuildinfo
@@ -32,6 +36,11 @@ AGENTS.md
 dev.md
 dev-log.md
 log-guide.md
+
+# Documentation files are excluded except the root README
+**/*.md
+!/README.md
+*.bak
 
 # editor / os
 .DS_Store

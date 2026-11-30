@@ -2,26 +2,13 @@ import * as React from "react";
 import { ChevronDown, PanelLeftClose, PanelLeft } from "lucide-react";
 import { cn } from "../../lib/utils";
 
-/**
- * Sidebar — collapsible application-shell navigation pattern.
- *
- * Composed entirely from FDS tokens: surfaces, active tint, unread dot,
- * group borders and the rail width all resolve through --sidebar-*. A brand
- * re-theme therefore changes the shell without touching this file.
- *
- * The component is deliberately presentational: collapse state, active item
- * and group expansion are all controlled props, so it fits any router.
- */
+/** 全部走 --sidebar-* token；折叠态、选中项、分组展开都是受控 props，组件纯展示 */
 
 /* ---------- Context ---------- */
 
 interface SidebarContextValue {
   collapsed: boolean;
-  /**
-   * Registers which item is currently active so the root can draw a single
-   * floating highlight that slides between items instead of each item
-   * hard-cutting its own background.
-   */
+  /** 登记当前选中项，供根节点画一条可滑动的浮动高亮，而非每项自切背景 */
   setActiveItem: (el: HTMLElement | null, token: symbol) => void;
 }
 
@@ -50,9 +37,7 @@ export const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(
     const activeItemRef = React.useRef<HTMLElement | null>(null);
     const activeTokenRef = React.useRef<symbol | null>(null);
 
-    // Places the floating highlight over whichever item is active. Runs
-    // imperatively on purpose: position depends on layout (scroll, resize,
-    // collapse), none of which should re-render the tree.
+    // 高亮位置依赖布局（滚动/缩放/折叠），故命令式更新，不触发重渲染
     const placeIndicator = React.useCallback(() => {
       const aside = asideRef.current;
       const indicator = indicatorRef.current;
@@ -85,8 +70,7 @@ export const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(
       [placeIndicator],
     );
 
-    // Keep the highlight glued to the item while the shell resizes, the page
-    // scrolls or an inner region scrolls (capture catches nested scrollers).
+    // 页面缩放、页面滚动或内层滚动（capture 捕获嵌套滚动容器）时高亮贴着项走
     React.useEffect(() => {
       placeIndicator();
       const aside = asideRef.current;
@@ -96,8 +80,7 @@ export const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(
       observer?.observe(aside);
       window.addEventListener("resize", placeIndicator);
       aside.addEventListener("scroll", placeIndicator, true);
-      // Entrance and per-item animations move boxes after we measure (the
-      // stagger offsets items by -10px), so re-measure whenever one ends.
+      // 入场与逐项动画在测量后移动盒子（stagger 偏移 -10px），故动画结束再测
       aside.addEventListener("animationend", placeIndicator, true);
       aside.addEventListener("transitionend", placeIndicator, true);
       return () => {
@@ -109,8 +92,7 @@ export const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(
       };
     }, [placeIndicator]);
 
-    // Suppress the slide on first paint so the highlight appears in place
-    // rather than flying in from the top-left corner.
+    // 首帧抑制滑动，让高亮就地出现而不是从左上角飞入
     React.useEffect(() => {
       const indicator = indicatorRef.current;
       if (!indicator) return;
@@ -135,11 +117,7 @@ export const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(
           className={cn(
             "fds-sidebar-shell relative flex h-full flex-col overflow-hidden border-r border-sidebar-border",
             "bg-sidebar text-sidebar-foreground",
-            // 宽度（桌面折叠）、位移（窄屏抽屉）共用一个过渡。注意 Tailwind v4
-            // 的 translate-x-* 写的是独立属性 `translate`，不是 `transform`：
-            // 过渡列表里写 transform 收不到任何东西，抽屉会「啪」地出现。
-            // visibility 也列进来，让收起时那层 invisible 延到过渡结束再生效，
-            // 否则元素滑到一半就被隐藏，看上去仍然没有动画。
+            // Tailwind v4 的 translate-x-* 写独立属性 translate 而非 transform；visibility 也须入过渡列表，否则滑一半就被隐藏
             "transition-[width,translate,visibility] duration-[var(--duration-base)] ease-[var(--ease-out-quad)]",
             "motion-reduce:transition-none",
             collapsed ? "w-sidebar-rail" : "w-sidebar",
@@ -169,7 +147,8 @@ export const SidebarHeader = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <div
     ref={ref}
-    className={cn("relative flex h-14 shrink-0 items-center gap-2 px-3", className)}
+    // 内边距与 SidebarContent 同为 px-2，品牌与开关各自再补到 18px，和下方图标、计数同一条竖线
+    className={cn("relative flex h-14 shrink-0 items-center gap-2 px-2", className)}
     {...props}
   />
 ));
@@ -188,7 +167,9 @@ export const SidebarToggle = React.forwardRef<HTMLButtonElement, SidebarTogglePr
       aria-label={collapsed ? "展开侧边栏" : "收起侧边栏"}
       aria-expanded={!collapsed}
       className={cn(
-        "inline-flex size-8 shrink-0 items-center justify-center rounded-md",
+        // 32px 按钮里 16px 图标内缩 8px，再加 mr-0.5：图标右缘距侧栏 18px，与计数、未读点对齐；
+        // 折叠成 52px 图标栏时按钮恰好居中
+        "mr-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-md",
         "text-sidebar-muted transition-colors duration-[var(--duration-fast)]",
         "hover:bg-sidebar-hover hover:text-sidebar-foreground",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
@@ -217,7 +198,8 @@ export const SidebarBrand = React.forwardRef<
     <div
       ref={ref}
       className={cn(
-        "fds-sidebar-brand flex min-w-0 items-center gap-2",
+        // px-2.5 与 SidebarItem 一致：标志左缘落在导航图标那条竖线上
+        "fds-sidebar-brand flex min-w-0 items-center gap-2 px-2.5",
         className,
       )}
       {...props}
@@ -266,16 +248,13 @@ export const SidebarGroupLabel = React.forwardRef<
   const { collapsed } = useSidebar();
   const collapsible = typeof open === "boolean";
 
-  // The rail has no room for a disclosure control, so the label becomes a
-  // spacer. Deliberately no hairline here: separators between groups are the
-  // author's choice via <SidebarSeparator>, and drawing a rule from both would
-  // stack two hairlines a few pixels apart.
+  // 折叠态没位置放展开控件，标签只剩占位；也不画细线，分组分隔由作者传 SidebarSeparator
   if (collapsed) {
     return <div className="fds-sidebar-rule my-1.5 h-px" aria-hidden />;
   }
 
   return (
-    <div className="fds-sidebar-group-label group/label flex items-center gap-1 px-2 py-1">
+    <div className="fds-sidebar-group-label group/label flex items-center gap-1 px-2.5 py-1">
       <button
         ref={ref}
         type="button"
@@ -284,7 +263,7 @@ export const SidebarGroupLabel = React.forwardRef<
         onClick={() => collapsible && onOpenChange?.(!open)}
         className={cn(
           "flex min-w-0 flex-1 items-center gap-1.5 text-left",
-          "font-mono text-2xs font-medium uppercase tracking-wider",
+          "font-mono text-2xs font-medium",
           "text-sidebar-muted transition-colors hover:text-sidebar-foreground",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           "disabled:cursor-default disabled:hover:text-sidebar-muted",
@@ -321,10 +300,7 @@ export const SidebarGroupContent = React.forwardRef<
   return (
     <div
       ref={ref}
-      // Folding a group is a wide-sidebar affordance: the rail has no room for
-      // a disclosure control, so it always shows every item. Otherwise a group
-      // collapsed while expanded would leave its label rule behind with
-      // nothing under it.
+      // 折叠分组只属宽侧栏：rail 里永远显示全部项，否则收起的分组只剩标签细线
       hidden={!open && !collapsed}
       className={cn("fds-sidebar-stagger mt-0.5 space-y-0.5", className)}
       {...props}
@@ -344,10 +320,7 @@ export interface SidebarItemProps
   badge?: React.ReactNode;
   /** Blue unread dot, as in Discourse category lists. */
   unread?: boolean;
-  /**
-   * Optional data-driven icon color (e.g. a category color from the host app).
-   * Defaults to the current text color; pass a CSS color to tint the icon only.
-   */
+  /** 可选的数据驱动图标色（如宿主分类色），只染图标，默认继承文字色 */
   iconColor?: string;
 }
 
@@ -357,8 +330,7 @@ export const SidebarItem = React.forwardRef<HTMLAnchorElement, SidebarItemProps>
     const localRef = React.useRef<HTMLAnchorElement | null>(null);
     const token = React.useRef(Symbol("sidebar-item")).current;
 
-    // Hand this item to the root so the single shared highlight can slide to
-    // it; release it only if this item is the one currently registered.
+    // 把本项登记给根节点，共享高亮才能滑过来；只有自己仍是登记项时才释放
     React.useEffect(() => {
       if (active) setActiveItem(localRef.current, token);
       else setActiveItem(null, token);
@@ -378,8 +350,7 @@ export const SidebarItem = React.forwardRef<HTMLAnchorElement, SidebarItemProps>
         className={cn(
           "group/item relative z-[1] flex h-9 items-center gap-2.5 rounded-md px-2.5",
           "text-sm text-sidebar-foreground",
-          // `press` owns the transition list here (transform + colors + bg);
-          // a sibling transition-colors would override its transform.
+          // press 自带过渡列表（transform + 颜色 + 背景），再加 transition-colors 会覆盖 transform
           "press",
           "hover:bg-sidebar-hover",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
@@ -408,8 +379,7 @@ export const SidebarItem = React.forwardRef<HTMLAnchorElement, SidebarItemProps>
         ) : null}
         <span className="fds-sidebar-label min-w-0 flex-1 truncate">{children}</span>
         {badge ? (
-          // Hidden in rail mode: there is no horizontal room beside the icon,
-          // so an inline count would sit on top of it.
+          // 折叠态没有横向位置，内联计数会压在图标上，故隐藏
           <span
             className={cn(
               "fds-sidebar-label shrink-0 font-mono text-2xs text-sidebar-muted",
@@ -455,7 +425,8 @@ export const SidebarSeparator = React.forwardRef<
   <div
     ref={ref}
     role="separator"
-    className={cn("mx-2 my-1.5 h-px bg-sidebar-border", className)}
+    // 两端与导航项内容（图标左缘、计数右缘）对齐
+    className={cn("mx-2.5 my-1.5 h-px bg-sidebar-border", className)}
     {...props}
   />
 ));

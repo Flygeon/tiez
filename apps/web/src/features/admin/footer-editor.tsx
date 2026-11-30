@@ -33,16 +33,7 @@ import {
 } from "@/lib/footer";
 import { useAdminSettings, useUpdateSettings } from "@/features/search/queries";
 
-/**
- * 页脚编辑器。
- *
- * 四块内容分别写进四个设置项：分栏与社交是 JSON（site.footerColumns /
- * site.footerSocial），版权与备案 HTML 是纯文本。全部由一个「保存页脚」按钮
- * 一次提交 —— 页脚是一个整体，让管理员分四次保存只会漏掉某一块，
- * 而在页面上看不出是「没保存」还是「没配置」。
- *
- * 数量上限与后端一致（见 lib/footer.ts 的常量），这里只用来禁用添加按钮。
- */
+/** 页脚四块内容分写四个设置项，由一个按钮整体提交；数量上限与后端一致 */
 
 const COLUMNS_KEY = "site.footerColumns";
 const SOCIAL_KEY = "site.footerSocial";

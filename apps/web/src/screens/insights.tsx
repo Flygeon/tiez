@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   Badge,
   Banner,
+  LineChart,
   Button,
   Card,
   CardContent,
@@ -30,14 +31,7 @@ import {
 } from "@/features/search/queries";
 import type { SeriesMetric } from "@/lib/types";
 
-/**
- * 度量看板（仅维护者）。
- *
- * **没有图表**（D-09 的决定）：用数字卡 + 逐日表格 + 正负差额 Badge + Progress 条形。
- * 折线图能表达的那点趋势，逐日表格的正负差额一样能看出来，
- * 而为了它要往设计系统里加一套图表组件（配色、坐标轴、空态、暗色），
- * 或者引入一个自带视觉风格的图表库 —— 后者等于开了第二个视觉来源。
- */
+/** 度量看板只做数字卡、逐日表格与进度条，不引图表：折线图那点趋势不值得开第二个视觉来源 */
 
 const RANGES: Array<{ value: MetricsRange; label: string }> = [
   { value: "7d", label: "7 天" },
@@ -300,6 +294,13 @@ export function InsightsScreen() {
               {series.isPending ? <Skeleton className="h-32 w-full" /> : null}
               {series.data && series.data.points.length === 0 ? (
                 <p className="text-sm text-muted-foreground">这段时间没有数据点。</p>
+              ) : null}
+              {series.data && series.data.points.length > 0 ? (
+                <LineChart
+                  className="mb-4"
+                  valueLabel={SERIES_OPTIONS.find((item) => item.value === metric)?.label ?? ""}
+                  points={series.data.points.map((point) => ({ label: point.day.slice(5), value: point.value }))}
+                />
               ) : null}
               {series.data && series.data.points.length > 0 ? (
                 <div className="overflow-hidden rounded-card border border-card-border">

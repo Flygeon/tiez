@@ -28,20 +28,10 @@ import {
   hasTransactionLike,
 } from "./repo.ts";
 
-/**
- * 积分账本的核心规则。
- *
- * 一条铁律：**余额与流水只在这里改**。任何地方想加/扣分都必须走 grant / spend，
- * 因为「更新余额」和「写一条流水」必须落在同一个事务里 —— 少写一步，
- * 余额与流水从此对不上，而对不上是查不回来的（不知道是流水少了一条还是余额多了一点）。
- */
+/** 积分账本核心规则：余额与流水只能经此修改，更新余额与写流水必须同一事务 */
 
 /** 自动加分的三种类型。每日上限只统计这三种，管理员手动发放不受限。 */
 const EARN_TYPES = ["thread_reward", "reply_reward", "like_reward"] as const;
-
-export function assertCurrencyEnabled(settings: { currencyEnabled: boolean }): void {
-  if (!settings.currencyEnabled) throw forbidden("本站没有启用积分系统");
-}
 
 /** 解析默认货币。配置里填的代号不存在或已停用时，回落到第一种启用货币。 */
 export async function resolveDefaultCurrency(): Promise<{ code: string; name: string; symbol: string | null }> {
@@ -66,12 +56,7 @@ export interface LedgerEntry {
   allowNegative?: boolean;
 }
 
-/**
- * 入账（系统 → 用户）。
- *
- * 账户不存在就先建。并发首笔入账会撞唯一索引，撞了就回退成读 ——
- * 这比「先查再插」少一次往返，也不会在两条请求同时通过检查后炸出 500。
- */
+/** 入账（系统 → 用户）：账户不存在先建，并发首笔撞唯一索引后回退成读 */
 export async function grant(entry: LedgerEntry): Promise<number> {
   if (entry.amount <= 0) throw validationFailed("入账金额必须是正数");
 
@@ -104,14 +89,7 @@ export async function grant(entry: LedgerEntry): Promise<number> {
   });
 }
 
-/**
- * 扣款（用户 → 系统）。
- *
- * 不允许负数时用的是**带条件的 UPDATE**：where balance >= amount。
- * 先读余额再判断、再写新余额，在并发下会让同一笔钱被花两次 ——
- * 两个人同时买同一件东西，两边都读到「够」，两边都写成功。
- * 这里的返回值是 -1 表示余额不足，由调用方决定要不要抛错。
- */
+/** 扣款（用户 → 系统）：不允许负数时用带条件的 UPDATE，余额不足返回 -1 */
 export async function spend(entry: LedgerEntry): Promise<number> {
   if (entry.amount <= 0) throw validationFailed("扣款金额必须是正数");
 
@@ -280,13 +258,7 @@ export interface CheckInResult {
   currencyCode: string;
 }
 
-/**
- * 每日签到。
- *
- * 幂等靠数据库而不是缓存：把 (user, 今天) 写成一次带条件的 UPDATE/INSERT，
- * 两个人同时点两次，只有一次能改到行。NodeBBS 用 1 小时缓存挡重复签到，
- * 缓存失效的那一秒就漏了 —— 这里不给自己留那个窗口。
- */
+/** 每日签到：幂等靠数据库条件更新而非缓存，并发重复签到只有一次能改到行 */
 export async function checkIn(user: SessionUser): Promise<CheckInResult> {
   const settings = await getSettings();
   if (!settings.currencyEnabled) throw forbidden("本站没有启用积分系统");
@@ -345,16 +317,7 @@ export async function checkIn(user: SessionUser): Promise<CheckInResult> {
   });
 }
 
-/**
- * 发主题 / 发回复 / 被点赞的自动加分。
- *
- * 三件事必须一起成立才允许加分：
- *   1. 积分开关与该项奖励额 > 0；
- *   2. 还没因为同一个来源入过账（去重）；
- *   3. 还没超过每日上限。
- * 任何一步不满足都静默返回 null —— 加分失败绝不该让发帖失败。
- * 所以调用点一律 try/catch 吞掉异常，见 awardSafely。
- */
+/** 发主题 / 回复 / 获赞加分：须开关开启、未重复入账、未超每日上限，否则静默返回 null */
 export async function award(params: {
   userId: string;
   amount: number;
@@ -398,15 +361,6 @@ export async function award(params: {
   });
 }
 
-/** 加分永远不阻断主流程：发帖成功但加分失败，用户看到的是发帖成功。 */
-export async function awardSafely(params: Parameters<typeof award>[0]): Promise<void> {
-  try {
-    await award(params);
-  } catch {
-    // 记账失败不该让用户重发一次内容 —— 重发的代价远大于少一次加分。
-  }
-}
-
 export interface RewardResult {
   amount: number;
   currencyCode: string;
@@ -414,12 +368,7 @@ export interface RewardResult {
   toHandle: string;
 }
 
-/**
- * 帖子打赏：自己账户扣、作者账户加，两边各留一条流水，另留一条打赏记录。
- *
- * 打赏给自己是不允许的：扣自己加自己，只是刷了 totalEarned 与排行榜，
- * 而这对任何人都没有意义。
- */
+/** 帖子打赏：扣打赏人、加作者各留一条流水，不允许打赏自己的楼层 */
 export async function rewardPost(
   user: SessionUser,
   postId: string,
@@ -501,8 +450,7 @@ export async function rewardPost(
         postId,
       },
     ]);
-    // 事件名是固定集合（notification/post/presence/ping）。打赏用 notification：
-    // 前端收到它本来就会失效通知角标与钱包查询，多造一个事件名要改三处。
+    // 事件名是固定集合，打赏复用 notification 以让前端自动失效通知角标与钱包查询
     publishToUsers([post.authorId], "notification", {
       unread: -1,
       reward: {
@@ -545,12 +493,7 @@ export interface LevelInfo {
   tiers: Array<{ level: number; name: string; minEarned: number; color: string }>;
 }
 
-/**
- * 积分等级。
- *
- * 只读计算，不写库：等级是「累计获得」的纯函数，多存一列就得在每个改动余额的
- * 地方同步它，漏一处就是永久错位。要展示时现算，一次查询的事。
- */
+/** 积分等级按累计获得纯函数计算、不写库，避免多处同步等级列 */
 export async function getLevel(userId: string): Promise<LevelInfo | null> {
   const settings = await getSettings();
   if (!settings.currencyEnabled) return null;

@@ -1,15 +1,6 @@
-/**
- * 邮件发送。
- *
- * 只做一件事：把一个已经写好的主题与正文交给 SMTP。模板、链接、话术都在调用方，
- * 这里不认识「找回密码」——换个通知类型时不用动这个文件。
- *
- * 配置不再直接读环境变量，而是由设置模块推过来（configureMail）：
- * 后台改了 SMTP 连接串要立刻生效，而邮件模块不该反过来依赖设置模块 ——
- * 那会让「发信」依赖「读设置」、再依赖「审计」「数据库」，最后绕成环。
- * 环境变量仍然在 configureMail 之前兜底，保证升级前的部署与测试照常工作。
- */
+/** 邮件发送：只把写好的主题与正文交给通道（SMTP 或 Resend），模板与话术都在调用方 */
 import { createTransport, type Transporter } from "nodemailer";
+import { Resend } from "resend";
 import { env } from "../../env.ts";
 
 export interface SentMail {
@@ -19,30 +10,54 @@ export interface SentMail {
   sentAt: Date;
 }
 
+/** 通道类型。smtp 走连接串，resend 走官方 HTTPS API。 */
+export type MailProvider = "smtp" | "resend";
+
 export interface MailConfig {
-  /** SMTP 连接串；空表示没有真实通道。 */
+  /** 当前通道。两套凭据可以同时留在库里，实际用哪条由这一项决定。 */
+  provider: MailProvider;
+  /** SMTP 连接串；空表示没有配 SMTP。 */
   smtpUrl: string;
+  /** Resend API Key；空表示没有配 Resend。 */
+  resendApiKey: string;
   /** 发件人；空则退回 MAIL_FROM。 */
   from: string;
-  /** 非生产环境把邮件打进日志与进程内信箱（仅当没有 SMTP 时）。 */
+  /** 非生产环境把邮件打进日志与进程内信箱（仅当没有真实通道时）。 */
   logToConsole: boolean;
 }
 
-/**
- * 开发期没配 SMTP 时，邮件进这个队列并打到控制台。
- * 它同时是测试的取信箱：测试与服务器跑在同一个进程里，直接读这个数组就能拿到
- * 邮件里的令牌，不必为了测试搭一台 SMTP 服务器。
- */
+/** 开发期无 SMTP 时的进程内信箱，同时作为测试读取令牌的取信箱 */
 const outbox: SentMail[] = [];
 
 export function sentMails(): readonly SentMail[] {
   return outbox;
 }
 
+/** 从 "名字 <地址>" 或裸地址里取出邮箱地址；没有地址就返回空串。 */
+function addressOf(value: string): string {
+  const angle = value.match(/<([^>]+)>/);
+  const candidate = (angle ? angle[1] : value).trim();
+  return candidate.includes("@") ? candidate : "";
+}
+
+/** 设置里只填了显示名（例如「火力大喵」）时补上默认地址，否则通道会把整串当成地址拒收。 */
+function withAddress(value: string, fallback: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return fallback.trim();
+  if (addressOf(trimmed)) return trimmed;
+  const fallbackAddress = addressOf(fallback) || "no-reply@localhost";
+  return trimmed + " <" + fallbackAddress + ">";
+}
+
+/** 环境变量里两套凭据都有时优先 Resend：显式配了 API Key 的人就是要走 API。 */
+const envProvider: MailProvider = env.RESEND_API_KEY && !env.MAIL_URL ? "resend" : "smtp";
+
 /** 当前生效的配置。初始值来自环境变量，之后由 configureMail 覆盖。 */
 let runtime: MailConfig = {
+  provider: envProvider,
   smtpUrl: env.MAIL_URL ?? "",
-  from: env.MAIL_FROM,
+  resendApiKey: env.RESEND_API_KEY ?? "",
+  from: withAddress(env.MAIL_FROM, "no-reply@localhost"),
   logToConsole: env.NODE_ENV !== "production" && env.MAIL_LOG,
 };
 
@@ -50,19 +65,19 @@ let transporter: Transporter | null = null;
 /** 当前 transporter 对应的连接串，用来判断要不要重建。 */
 let transporterUrl = "";
 
-/**
- * 接收设置模块算出来的最终配置，返回「现在能不能发信」。
- *
- * 生产环境无视 logToConsole：把找回密码链接打进日志，等于把重置凭证
- * 交给所有能看日志的人。这条判断放在这里而不是调用方，是因为它关于
- * 「邮件会不会泄漏凭据」，不该允许任何一处漏写。
- */
+let resendClient: Resend | null = null;
+/** 客户端绑着 Key，Key 换了必须重建，否则会拿着旧凭据一直 401。 */
+let resendClientKey = "";
+
+/** 接收设置模块的最终配置并返回能否发信；生产环境无视 logToConsole 以免凭据进日志 */
 export function configureMail(config: MailConfig): boolean {
+  const provider: MailProvider = config.provider === "resend" ? "resend" : "smtp";
   const smtpUrl = config.smtpUrl.trim();
-  const from = config.from.trim() || env.MAIL_FROM;
+  const resendApiKey = config.resendApiKey.trim();
+  const from = withAddress(config.from, env.MAIL_FROM);
   const logToConsole = env.NODE_ENV !== "production" && config.logToConsole;
 
-  runtime = { smtpUrl, from, logToConsole };
+  runtime = { provider, smtpUrl, resendApiKey, from, logToConsole };
 
   if (transporterUrl !== smtpUrl) {
     // 连接串变了就丢掉旧连接：池子里那些连接还连着已经不用的服务器。
@@ -70,16 +85,18 @@ export function configureMail(config: MailConfig): boolean {
     transporterUrl = "";
   }
 
+  if (resendClientKey !== resendApiKey) {
+    resendClient = null;
+    resendClientKey = "";
+  }
+
   return mailConfigured();
 }
 
-/**
- * 邮件通道是否可用。
- *
- * 有 SMTP 连接串，或（非生产环境）允许打日志。生产环境只认前者。
- */
+/** 当前通道的凭据是否齐全；另一条通道配没配不影响判定。 */
 export function mailConfigured(): boolean {
-  return Boolean(runtime.smtpUrl) || runtime.logToConsole;
+  const credential = runtime.provider === "resend" ? runtime.resendApiKey : runtime.smtpUrl;
+  return Boolean(credential) || runtime.logToConsole;
 }
 
 function getTransporter(): Transporter {
@@ -92,22 +109,44 @@ function getTransporter(): Transporter {
   return transporter;
 }
 
-/**
- * 发一封纯文本邮件，返回是否真的发出去了。
- *
- * 失败只记日志、不抛错：注册与找回密码的主流程不该因为 SMTP 抽风而报 500 ——
- * 用户看到的会是一个「注册失败」，而账号其实已经建好了。
- */
+function getResend(): Resend {
+  // 同样懒建：只配 SMTP 的部署不该因为引了这个包就去构造客户端。
+  if (!resendClient) {
+    if (!runtime.resendApiKey) throw new Error("没有配置 Resend API Key");
+    resendClient = new Resend(runtime.resendApiKey);
+    resendClientKey = runtime.resendApiKey;
+  }
+  return resendClient;
+}
+
+/** 发纯文本邮件返回是否发出；失败只记日志不抛错，避免主流程报 500 */
 export async function sendMail(input: { to: string; subject: string; text: string }): Promise<boolean> {
   if (!mailConfigured()) return false;
 
-  if (!runtime.smtpUrl) {
+  const useResend = runtime.provider === "resend";
+
+  if (useResend ? !runtime.resendApiKey : !runtime.smtpUrl) {
     outbox.push({ ...input, sentAt: new Date() });
     console.info("[mail] to=" + input.to + " subject=" + input.subject + "\n" + input.text);
     return true;
   }
 
   try {
+    if (useResend) {
+      // SDK 不抛错：校验失败与接口报错都从 error 里出来，不判它等于把发信失败当成功。
+      const { error } = await getResend().emails.send({
+        from: runtime.from,
+        to: input.to,
+        subject: input.subject,
+        text: input.text,
+      });
+      if (error) {
+        console.error("发送邮件失败（收件人 " + input.to + "）：", error.name + " " + error.message);
+        return false;
+      }
+      return true;
+    }
+
     await getTransporter().sendMail({
       from: runtime.from,
       to: input.to,

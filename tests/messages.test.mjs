@@ -7,10 +7,7 @@ import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { SESSION_COOKIE } from "../apps/api/src/lib/session.ts";
 import { buildServer } from "../apps/api/src/server.ts";
 
-// 私信与屏蔽的端到端测试。
-//
-// 要证明三件事：消息只在对端之间可见；打开对话即已读；屏蔽是双向的。
-// 账号用 dm_ 前缀，after 里按前缀清干净。
+// 私信与屏蔽：消息只在对端之间可见，打开对话即已读，屏蔽是双向的。
 
 const PASSWORD = "test-password-12345";
 const accounts = [

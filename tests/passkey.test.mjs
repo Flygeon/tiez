@@ -7,12 +7,7 @@ import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { SESSION_COOKIE } from "../apps/api/src/lib/session.ts";
 import { buildServer } from "../apps/api/src/server.ts";
 
-// 通行密钥的协议层测试。
-//
-// 这里没有真的认证器：不生成密钥对、不签断言。能验的是「协议外壳」——
-// 挑战有没有落库、凭据清单会不会跟着已有凭据变、匿名接口会不会泄露账号
-// 是否存在、伪造响应会不会被挡在 422/401。密码学校验交给
-// @simplewebauthn/server，它有自己的测试，mock 它只会证明 mock 写得对。
+// 通行密钥：只测协议外壳（挑战落库、凭据清单、422/401），密码学交给 @simplewebauthn/server。
 
 const PASSWORD = "test-password-12345";
 
@@ -136,8 +131,7 @@ before(async () => {
   ownerId = inserted.find((row) => row.handle === "pk_owner").id;
   otherId = inserted.find((row) => row.handle === "pk_other").id;
 
-  // 两把已经登记过的凭据：注册的 excludeCredentials 与登录的 allowCredentials
-  // 都应该看到它们。这里直接插行，而不是走一遍真实注册。
+  // 两把已登记凭据，注册的 excludeCredentials 与登录的 allowCredentials 都应看到；直接插行。
   await db.insert(passkeys).values([
     {
       userId: ownerId,
@@ -256,8 +250,7 @@ describe("通行密钥注册", () => {
     const first = await write("pk_owner", "POST", "/api/auth/passkey/register/verify", forged);
     assert.equal(first.statusCode, 422, first.body);
 
-    // 挑战是一次性的：把它清空后再交同一份响应，必须走到「已过期」而不是
-    // 再校验一遍。不清空的话这里会命中前面测试留下的另一条待用挑战。
+    // 挑战一次性：清空后再交同一响应必须走「已过期」，否则会命中别处待用挑战。
     await db.execute(
       sql`delete from webauthn_challenges where ${webauthnChallenges.userId} = ${ownerId} and ${webauthnChallenges.kind} = 'registration'`,
     );

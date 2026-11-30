@@ -7,12 +7,7 @@ import { computeHealth, type HealthResult } from "./health.ts";
 import { hasGrant } from "../admin/privileges-repo.ts";
 import { computeDay, readRange, upsertDay, type MetricsRow } from "./repo.ts";
 
-/**
- * 度量的业务逻辑。
- *
- * 只有维护者能看：这些数字包含「沉默率」「治理负载」，
- * 是给做决策的人看的，不是公共看板。
- */
+/** 度量的业务逻辑，只有维护者能看：数字含沉默率与治理负载，不是公共看板 */
 
 async function assertModerator(user: SessionUser): Promise<void> {
   if (await hasGrant(user.id, "moderate")) return;
@@ -48,11 +43,7 @@ function aggregate(rows: MetricsRow[]) {
   const newPosts = sum((r) => r.newPosts);
   const activeUserDays = sum((r) => r.activeUsers);
 
-  /**
-   * 中位数再取中位数是近似，但这里没有原始样本可用了。
-   * 取有数据那几天的中位数的中位数，是个明确标注的近似 ——
-   * 要看准确值请用 series 端点看逐日。
-   */
+  /** 中位数的中位数是近似，要看准确值请用 series 端点看逐日 */
   const medians = rows
     .map((r) => r.medianFirstReplyMinutes)
     .filter((v): v is number => v !== null)
@@ -104,13 +95,7 @@ export async function getOverview(
   const rows = await readRange(from, to);
   const agg = aggregate(rows);
 
-  /**
-   * 沉默率 = 0 回复主题占比。
-   *
-   * spec 定义的是「0 回复且超过 7 天」，但快照只存了每日聚合，
-   * 没有主题年龄维度。这里用 1 - 回复率 作为及时版本，
-   * 含义一致（没人接的提问占比），差别只在时间窗口。
-   */
+  /** 沉默率用 1 - 回复率近似：快照只存每日聚合，没有主题年龄维度 */
   const silentRate = agg.replyRate === null ? null : 1 - agg.replyRate;
 
   const health = computeHealth({
@@ -216,11 +201,7 @@ export async function getBoardMetrics(
   const to = todayUtc();
   const from = daysAgo(to, days - 1);
 
-  /**
-   * 按板块实时算而不是读 metrics_daily：快照表是站点级聚合，没有板块维度。
-   * 加维度等于把主键变成 (day, board_id)，而板块对比只在打开 /insights 时
-   * 看一次 —— 实时算更简单，也不用为它维护另一条采集链路。
-   */
+  /** 板块指标按实时查询算而非读 metrics_daily：快照表是站点级聚合、没有板块维度 */
   const rows = await db
     .select({
       slug: boards.slug,
@@ -240,12 +221,7 @@ export async function getBoardMetrics(
       and(
         eq(threads.boardId, boards.id),
         sql`${threads.createdAt} >= ${from}::date`,
-        /**
-         * interval 后面**不能**用占位符：Postgres 的 grammar 只接受字面量，
-         * 绑定参数会生成 `interval $4`，直接 syntax error。
-         * 所以这里的 '1 day' 必须是拼进 SQL 的字面量 —— 它不是用户输入，
-         * 是我们自己的常量，不存在注入面。
-         */
+        /** interval 后不能用占位符，'1 day' 必须是拼进 SQL 的字面量；它是常量、无注入面 */
         sql`${threads.createdAt} < (${to}::date + interval '1 day')`,
       ),
     )
@@ -270,12 +246,7 @@ export async function getBoardMetrics(
 /** 重算某一天。给运维脚本与 /metrics/recompute 用。 */
 export async function recomputeDay(user: SessionUser, day: string): Promise<MetricsRow> {
   await assertModerator(user);
-  /**
-   * 正则通过不代表日期存在：2026-13-99 完全符合 \d{4}-\d{2}-\d{2}。
-   * 不校验真伪就直接交给 Postgres，会得到一条 500「服务器出错了」——
-   * 而它其实是用户输入问题，应该是 422。
-   * 用 Date 回环比对：不合法的日期会被规范化成别的值，比一下就知道。
-   */
+  /** 正则通过不代表日期存在，用 Date 回环比对拦截 2026-13-99 这类假日期 */
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
     throw validationFailed("day 必须是 YYYY-MM-DD", [{ field: "day", message: "格式不正确" }]);
   }
@@ -288,17 +259,4 @@ export async function recomputeDay(user: SessionUser, day: string): Promise<Metr
   const row = await computeDay(day);
   await upsertDay(row);
   return row;
-}
-
-/** 补齐最近 n 天。启动时跑一次，让 /insights 立刻有数据。 */
-export async function backfill(days: number): Promise<number> {
-  let count = 0;
-  const today = todayUtc();
-  for (let i = 0; i < days; i += 1) {
-    const day = daysAgo(today, i);
-    const row = await computeDay(day);
-    await upsertDay(row);
-    count += 1;
-  }
-  return count;
 }

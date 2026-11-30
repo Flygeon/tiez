@@ -1,0 +1,16 @@
+{
+  "name": "@tiez/shared",
+  "version": "0.1.0",
+  "private": true,
+  "description": "前后端共用的接口类型：只放 type，不放运行时代码",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  }
+}

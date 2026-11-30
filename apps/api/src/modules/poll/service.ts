@@ -18,12 +18,7 @@ export interface PollPayload {
   revealed: boolean;
 }
 
-/**
- * 读取投票。非投票帖、或投票帖没有任何选项时返回 null，前端据此不渲染投票卡片。
- *
- * 注意「主题存在但还没选项」这种情况只会出现在建帖事务失败后的残骸里，
- * 返回 null 比返回一个空投票更诚实。
- */
+/** 读取投票；非投票帖或无选项时返回 null，前端据此不渲染投票卡片。 */
 export async function getPoll(
   threadId: string,
   viewer: SessionUser | null,
@@ -37,18 +32,12 @@ export async function getPoll(
   const viewerId = viewer?.id ?? null;
   const myOptionId = viewerId ? await findMyVote(threadId, viewerId) : null;
 
-  // 拥有「查看非公开投票」能力的人，等同于发帖人本人：这是后台给的一把钥匙，
-  // 不是投票者之间的差别待遇，所以只在 author_only 这一档上生效。
+  // 拥有「查看非公开投票」能力的人等同于发帖人本人，只在 author_only 上生效。
   const canViewHidden = viewer
     ? capabilitiesOf(viewer, await listGrants(viewer.id)).includes("view_hidden_poll")
     : false;
 
-  /**
-   * 什么时候给票数：
-   * - public：任何人随时可见；
-   * - after_vote：投过票的人可见，没投的人只看到选项；
-   * - author_only：只有发帖人可见，投票者自己投完也不知道结果。
-   */
+  /** 票数可见性：public 随时可见，after_vote 投过才可见，author_only 仅发帖人可见。 */
   const revealed =
     meta.visibility === "public" ||
     (meta.visibility === "after_vote" && myOptionId !== null) ||
@@ -66,12 +55,7 @@ export async function getPoll(
   };
 }
 
-/**
- * 投票 / 改票，返回最新的投票快照。
- *
- * 校验三件事：这是投票帖、帖子还开着、选项属于这个主题。
- * 「一人一票」由唯一索引保证，这里不再先查后写 —— 先查后写在并发下仍会撞索引。
- */
+/** 投票/改票，返回最新快照；一人一票由唯一索引保证，不先查后写。 */
 export async function castVote(
   user: SessionUser,
   threadId: string,

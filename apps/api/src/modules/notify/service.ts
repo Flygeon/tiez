@@ -1,6 +1,11 @@
+import { eq, inArray, sql } from "drizzle-orm";
+import { db } from "../../db/client.ts";
+import { boardFollows, follows, tagFollows, tags, threads, users } from "../../db/schema.ts";
 import { clampLimit, decodeCursor, encodeCursor } from "../../lib/cursor.ts";
 import { validationFailed } from "../../lib/errors.ts";
 import type { SessionUser } from "../../lib/session.ts";
+import { mailConfigured, sendMail } from "../mail/transport.ts";
+import { getSettings } from "../settings/service.ts";
 import {
   ensureSubscription,
   findSubscription,
@@ -16,19 +21,7 @@ import {
   type SubMode,
 } from "./repo.ts";
 
-/**
- * 通知的业务逻辑。
- *
- * 四类事件（spec 6.2 的 notify_kind）：
- *   reply       —— 你发的楼层被直接回复
- *   mention     —— 有人在正文里 @ 了你
- *   thread_post —— 你订阅的主题有了新楼层（tracking / watching）
- *   moderation  —— 治理动作（M4 接上）
- *
- * 去重规则：同一个人在同一层上只会收到一条 reply 和一条 mention，
- * 但 thread_post 只在「既不是 reply 也不是 mention」时才补——
- * 否则被直接回复的人会同时收到两条说同一件事的通知。
- */
+/** 通知业务逻辑：reply/mention/thread_post/moderation 四类，同层去重避免重复通知。 */
 
 export interface NotificationItem {
   id: string;
@@ -36,7 +29,7 @@ export interface NotificationItem {
   isRead: boolean;
   createdAt: string;
   actor: { handle: string; displayName: string; avatarUrl: string | null } | null;
-  thread: { id: string; title: string } | null;
+  thread: { id: string; number: number; title: string } | null;
   post: { id: string; floor: number } | null;
 }
 
@@ -64,7 +57,7 @@ export async function getNotifications(
             avatarUrl: row.actorAvatarUrl,
           }
         : null,
-      thread: row.threadId && row.threadTitle ? { id: row.threadId, title: row.threadTitle } : null,
+      thread: row.threadId && row.threadTitle && row.threadNumber !== null ? { id: row.threadId, number: row.threadNumber, title: row.threadTitle } : null,
       post: row.postId && row.postFloor !== null ? { id: row.postId, floor: row.postFloor } : null,
     })),
     nextCursor: nextCursor ? encodeCursor(nextCursor) : null,
@@ -101,8 +94,7 @@ export async function putSubscription(
   if (!SUB_MODES.includes(mode)) {
     throw validationFailed("订阅档位只能是 watching / tracking / normal / muted");
   }
-  // setSubscription 自己会 upsert：第一次订阅与改档位走同一条路径，
-  // 分开写两段代码只会让「我要先查一下有没有订阅过」这种分支扩散出去。
+  // 订阅与改档位都走 setSubscription 的 upsert。
   await setSubscription(user.id, threadId, mode);
   return { mode };
 }
@@ -129,12 +121,7 @@ export async function getSubscription(
   return { mode: await findSubscription(user.id, threadId) };
 }
 
-/**
- * 新楼层落库之后fan out 通知。
- *
- * 调用方（createPost）在事务提交之后调它：通知失败不该回滚一条已经写好的楼层，
- * 「帖子发出去了但通知没到」比「帖子发不出去」轻得多。
- */
+/** 新楼层落库后 fan out 通知；调用方须在事务提交后调用，失败不回滚楼层。 */
 export async function fanoutForNewPost(input: {
   threadId: string;
   threadAuthorId: string;
@@ -204,6 +191,80 @@ export async function fanoutForNewPost(input: {
   }
 
   await insertNotifications(rows);
+
+  if (mailConfigured() && rows.length > 0) {
+    const emailTargets = rows.filter((item) => item.kind === "reply" || item.kind === "mention");
+    if (emailTargets.length > 0) {
+      void sendNotificationEmails(emailTargets, input.threadId).catch(() => {});
+    }
+  }
+}
+
+async function sendNotificationEmails(
+  targets: Array<{ userId: string; kind: NotifyKind }>,
+  threadId: string,
+): Promise<void> {
+  const userIds = [...new Set(targets.map((t) => t.userId))];
+  const [recipients, threadRows, settings] = await Promise.all([
+    db
+      .select({
+        id: users.id,
+        email: users.email,
+        emailVerifiedAt: users.emailVerifiedAt,
+        emailNotify: users.emailNotify,
+      })
+      .from(users)
+      .where(inArray(users.id, userIds)),
+    db.select({ title: threads.title }).from(threads).where(inArray(threads.id, [threadId])).limit(1),
+    getSettings(),
+  ]);
+  const threadTitle = threadRows[0]?.title ?? "主题";
+  const baseUrl = settings.siteUrl.replace(/\/+$/, "");
+  const link = baseUrl ? `${baseUrl}/t/${threadId}` : `/t/${threadId}`;
+
+  for (const recipient of recipients) {
+    if (!recipient.email || !recipient.emailVerifiedAt || !recipient.emailNotify) continue;
+    const target = targets.find((t) => t.userId === recipient.id);
+    const label = target?.kind === "mention" ? "有人在主题中提到了你" : "有人回复了你";
+    await sendMail({
+      to: recipient.email,
+      subject: `[${settings.siteTitle}] ${label}：${threadTitle}`,
+      text: `${label}：\n\n主题：${threadTitle}\n查看详情：${link}\n\n可在个人设置中关闭邮件提醒。`,
+    });
+  }
+}
+
+/** 新主题：通知关注了作者、版块或其中任一标签的人，一人只发一条 */
+export async function fanoutForNewThread(input: {
+  threadId: string;
+  postId: string;
+  authorId: string;
+  boardId: string;
+  tagSlugs: string[];
+}): Promise<void> {
+  const lowered = input.tagSlugs.map((slug) => slug.toLowerCase());
+  const [authorFans, boardFans, tagFans] = await Promise.all([
+    db.select({ id: follows.followerId }).from(follows).where(eq(follows.followeeId, input.authorId)),
+    db.select({ id: boardFollows.userId }).from(boardFollows).where(eq(boardFollows.boardId, input.boardId)),
+    lowered.length > 0
+      ? db
+          .select({ id: tagFollows.userId })
+          .from(tagFollows)
+          .innerJoin(tags, eq(tags.id, tagFollows.tagId))
+          .where(inArray(sql`lower(${tags.slug})`, lowered))
+      : Promise.resolve([]),
+  ]);
+  const ids = new Set([...authorFans, ...boardFans, ...tagFans].map((row) => row.id));
+  ids.delete(input.authorId);
+  await insertNotifications(
+    [...ids].map((userId) => ({
+      userId,
+      actorId: input.authorId,
+      kind: "watched" as const,
+      threadId: input.threadId,
+      postId: input.postId,
+    })),
+  );
 }
 
 /** 发帖者自动订阅自己参与过的主题（见 repo 里 ensureSubscription 的注释）。 */

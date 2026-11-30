@@ -7,12 +7,7 @@ import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { SESSION_COOKIE } from "../apps/api/src/lib/session.ts";
 import { buildServer } from "../apps/api/src/server.ts";
 
-// 板块版主（board_moderators）的端到端测试。
-//
-// 要证明的事情只有一件：**给某个人一个板块，不等于给他整个站点**。
-// 所以每个「能做」的用例都配一条「在另一个板块做同样的事会 403」。
-//
-// 账号用 bm_ 前缀，板块用 bm_alpha / bm_beta，after 里全部清掉。
+// 板块版主测试：给某个板块不等于给全站，每个「能做」都配另一板块 403。
 
 const PASSWORD = "test-password-12345";
 const BODY = "这是一段用于验证板块版主权限的正文内容，长度足够通过服务端的正文长度校验。";

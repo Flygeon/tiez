@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { fileTypeFromBuffer } from "file-type";
-import { imageSize } from "image-size";
+import sharp, { type Metadata } from "sharp";
 import { validationFailed } from "../../lib/errors.ts";
 import type { SessionUser } from "../../lib/session.ts";
 import { findFileByKey, insertFile } from "./repo.ts";
@@ -9,12 +9,7 @@ import { readObject, removeObject, writeObject } from "./storage.ts";
 /** 单文件上限 5 MB。也是 multipart 的硬上限，两处都用这个常量。 */
 export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
-/**
- * 允许的图片类型。
- *
- * 只收位图：SVG 能带脚本，收进来就是一个存储型 XSS（同源图片可以读 DOM）；
- * GIF 能带多帧动画，用在帖子里会把一整页节奏带跑。
- */
+/** 只收位图：SVG 可带脚本形成存储型 XSS，GIF 多帧动画会拖慢整页 */
 const ALLOWED_MIME = new Map<string, string>([
   ["image/png", "png"],
   ["image/jpeg", "jpg"],
@@ -43,12 +38,7 @@ export function publicUrlOf(key: string): string {
   return "/uploads/" + key;
 }
 
-/**
- * 存一张图。
- *
- * 类型判定**读文件头魔数**，不看 Content-Type、也不看扩展名：两者都由客户端提供，
- * 客户端说是什么就是什么的话，「只收 png」这行判断等于没写。
- */
+/** 图片类型只按文件头魔数判定，不信任客户端给的 Content-Type 与扩展名 */
 export interface UploadLimits {
   /** 单文件字节上限。 */
   maxBytes: number;
@@ -58,14 +48,17 @@ export interface UploadLimits {
   tooLargeMessage: string;
   /** 类型不在白名单时给用户看的那句话。 */
   unsupportedMessage: string;
+  /** 落盘前长边缩到不超过这个像素数（只缩不放）。 */
+  maxDimension: number;
 }
 
-/** 帖子插图的默认限额：5 MB，PNG / JPEG / WebP。 */
+/** 帖子插图的默认限额：5 MB，PNG / JPEG / WebP；长边 2560，正文最宽 2x 屏也够用。 */
 export const DEFAULT_UPLOAD_LIMITS: UploadLimits = {
   maxBytes: MAX_UPLOAD_BYTES,
   allowed: ALLOWED_MIME,
   tooLargeMessage: "图片不能超过 5 MB",
   unsupportedMessage: "只支持 PNG / JPEG / WebP 图片",
+  maxDimension: 2560,
 };
 
 const MIME_LABELS: Readonly<Record<string, string>> = {
@@ -74,13 +67,7 @@ const MIME_LABELS: Readonly<Record<string, string>> = {
   "image/webp": "WebP",
 };
 
-/**
- * 头像格式枚举 → 具体的 MIME 名单。
- *
- * 枚举值定义在 settings/catalog.ts，两边的字符串必须一致：那边是后台下拉框的
- * 候选值，这边是真正落地的白名单。这里刻意用 ?? 兜底成全部格式 —— 管理员配了
- * 一个这里不认识的值时，宁可放宽也不要让「上传头像」整个失效。
- */
+/** 头像格式枚举须与 settings/catalog.ts 一致；未知值兜底为全部格式避免上传失效 */
 const AVATAR_FORMAT_MIME: Readonly<Record<string, readonly string[]>> = {
   all: ["image/png", "image/jpeg", "image/webp"],
   "png-jpeg": ["image/png", "image/jpeg"],
@@ -103,7 +90,47 @@ export function avatarUploadLimits(maxSizeKb: number, formats: string): UploadLi
     allowed,
     tooLargeMessage: "头像不能超过 " + maxSizeKb + " KB",
     unsupportedMessage: "头像只支持 " + mimes.map((mime) => MIME_LABELS[mime] ?? mime).join(" / "),
+    // 头像最大显示 xl 档，512 留足 2x 屏余量
+    maxDimension: 512,
   };
+}
+
+/**
+ * 落盘前重新编码静态图：按 EXIF 方向转正后丢掉全部元数据（手机照片带 GPS 坐标与机型，
+ * 公开帖子里原样发出去就是泄露住址），长边超过 maxDimension 的等比缩小，统一转成 WebP。
+ * 动图（多帧 WebP）原样保留：按整条帧带的总高缩放会把每帧压扁。
+ * sharp 解不开的文件拒收——魔数对了但内容坏了的图，浏览器多半也显示不出来。
+ */
+async function normalizeImage(
+  buffer: Buffer,
+  mime: string,
+  maxDimension: number,
+): Promise<{ body: Buffer; width: number | null; height: number | null; mime: string; ext: string | null }> {
+  let meta: Metadata;
+  try {
+    meta = await sharp(buffer).metadata();
+  } catch {
+    throw validationFailed("图片已损坏，无法读取", [
+      { field: "file", message: "这个文件不是能被识别的图片" },
+    ]);
+  }
+  if ((meta.pages ?? 1) > 1) {
+    return {
+      body: buffer,
+      width: meta.width ?? null,
+      height: meta.pageHeight ?? meta.height ?? null,
+      mime,
+      ext: null,
+    };
+  }
+
+  // 静态图统一转 WebP：同画质下比 JPEG 小约三成、比 PNG 小得多，且保留透明通道
+  const { data, info } = await sharp(buffer)
+    .rotate()
+    .resize({ width: maxDimension, height: maxDimension, fit: "inside", withoutEnlargement: true })
+    .webp({ quality: 82 })
+    .toBuffer({ resolveWithObject: true });
+  return { body: data, width: info.width, height: info.height, mime: "image/webp", ext: "webp" };
 }
 
 export async function saveUpload(
@@ -123,30 +150,20 @@ export async function saveUpload(
     ]);
   }
 
-  // 尺寸读失败不算错误：图能显示，只是前端拿不到宽高、无法预留位置。
-  // 为此拒收一张用户能用的图，是把好图扔了去保一个排版细节。
-  let width: number | null = null;
-  let height: number | null = null;
-  try {
-    const dims = imageSize(buffer);
-    width = dims.width ?? null;
-    height = dims.height ?? null;
-  } catch {
-    width = null;
-    height = null;
-  }
+  const processed = await normalizeImage(buffer, detected.mime, limits.maxDimension);
 
-  const key = buildKey(ext);
-  await writeObject(key, buffer);
+  const finalExt = processed.ext ?? ext;
+  const key = buildKey(finalExt);
+  await writeObject(key, processed.body);
 
   try {
     const row = await insertFile({
       key,
-      filename: input.filename.slice(0, 255) || "upload." + ext,
-      mimeType: detected.mime,
-      size: buffer.length,
-      width,
-      height,
+      filename: input.filename.slice(0, 255) || "upload." + finalExt,
+      mimeType: processed.mime,
+      size: processed.body.length,
+      width: processed.width,
+      height: processed.height,
       uploadedBy: user.id,
     });
 
@@ -172,12 +189,7 @@ export interface ServedFile {
   body: Buffer;
 }
 
-/**
- * 取一张要发出的图。
- *
- * 先查库再读盘：库是权威 —— 磁盘上残留的孤儿文件（删档失败、手工拷贝）
- * 不应该能被 URL 直接读到。
- */
+/** 取图先查库再读盘：库是权威，磁盘上的孤儿文件不能被 URL 直接读到 */
 export async function readUpload(key: string): Promise<ServedFile | null> {
   const row = await findFileByKey(key);
   if (!row) return null;

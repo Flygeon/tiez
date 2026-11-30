@@ -1,17 +1,20 @@
 import { and, eq, inArray, isNull, lt, or, sql, desc, type SQL } from "drizzle-orm";
 import { publishToUsers } from "../../lib/sse.ts";
 import { db } from "../../db/client.ts";
-import { notifications, posts, subscriptions, threads, users } from "../../db/schema.ts";
+import { notifications, posts, subscriptions, threads, userBlocks, users } from "../../db/schema.ts";
+import { pushEnabled, sendPushToUsers } from "../push/service.ts";
 
-/**
- * 通知与订阅的数据层。
- *
- * 通知不存文案，只存「谁对哪个主题的哪一层做了什么」——
- * 文案在前端拼，因为同一件事对不同收件人的措辞不同
- * （「你被回复了」vs「有人回复了林知远」），存进库的那一份必然只对一种视角成立。
- */
+/** 通知与订阅数据层；通知只存谁对哪个主题的哪层做了什么，文案由前端拼。 */
 
-export type NotifyKind = "reply" | "mention" | "thread_post" | "badge" | "moderation" | "reward";
+export type NotifyKind =
+  | "reply"
+  | "mention"
+  | "thread_post"
+  | "badge"
+  | "moderation"
+  | "reward"
+  | "follow"
+  | "watched";
 export type SubMode = "watching" | "tracking" | "normal" | "muted";
 
 export interface NotificationRow {
@@ -25,16 +28,12 @@ export interface NotificationRow {
   actorDisplayName: string | null;
   actorAvatarUrl: string | null;
   threadTitle: string | null;
+  threadNumber: number | null;
   /** 触发通知的那一层是第几楼，前端用来显示「第 N 楼」。 */
   postFloor: number | null;
 }
 
-/**
- * 收件箱。
- *
- * 未读优先、新的在前 —— 这个顺序由 notifications_inbox_idx 支撑，
- * 换成「先按时间」再在应用层排未读会退化成全表扫描。
- */
+/** 收件箱按未读优先、新的在前，由 notifications_inbox_idx 支撑。 */
 export async function listNotifications(
   userId: string,
   options: { unreadOnly?: boolean; after?: { key: string; id: string }; limit: number },
@@ -64,6 +63,7 @@ export async function listNotifications(
       actorDisplayName: users.displayName,
       actorAvatarUrl: users.avatarUrl,
       threadTitle: threads.title,
+      threadNumber: threads.number,
       postFloor: posts.floor,
     })
     .from(notifications)
@@ -92,13 +92,7 @@ export async function unreadCount(userId: string): Promise<number> {
   return rows[0]?.count ?? 0;
 }
 
-/**
- * 标记已读。
- *
- * 带上 userId 条件是必须的：ids 来自客户端，不加这个条件就等于
- * 任何登录用户都能把别人的通知标成已读。
- * 已经读过的行不更新 readAt —— 已读时刻应该保留第一次读的时间。
- */
+/** 标记已读必须带 userId 条件，且不覆盖已读行原有的 readAt。 */
 export async function markRead(userId: string, ids: string[]): Promise<number> {
   if (ids.length === 0) return 0;
   const updated = await db
@@ -132,46 +126,105 @@ export interface NewNotification {
   postId: string | null;
 }
 
-/**
- * 批量写通知，同一批里重复的收件人只留一条。
- *
- * 不在数据库层做唯一约束：同一个人对同一层的「被回复」和「被提及」
- * 是两条不同的事件，都该出现。批内去重只针对 (user, kind, post) 完全相同的重复，
- * 那通常是「既是主题作者又在订阅列表里」这类身份重叠造成的。
- */
+/** 批量写通知；同批内按 (user, kind, post) 去重，数据库层不加唯一约束。 */
 export async function insertNotifications(rows: NewNotification[]): Promise<void> {
   if (rows.length === 0) return;
 
   const seen = new Set<string>();
-  const unique = rows.filter((row) => {
+  const deduped = rows.filter((row) => {
     const key = `${row.userId}|${row.kind}|${row.postId ?? ""}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
 
-  await db.insert(notifications).values(unique);
+  // 收件人关掉了这类通知、或屏蔽了触发者，都不发；管理类通知不受偏好影响
+  const recipientIds = [...new Set(deduped.map((row) => row.userId))];
+  const actorIds = [...new Set(deduped.map((row) => row.actorId).filter((id): id is string => Boolean(id)))];
+  const [prefRows, blockRows] = await Promise.all([
+    db
+      .select({ id: users.id, prefs: users.notifyPrefs })
+      .from(users)
+      .where(inArray(users.id, recipientIds)),
+    actorIds.length > 0
+      ? db
+          .select({ blockerId: userBlocks.blockerId, blockedId: userBlocks.blockedId })
+          .from(userBlocks)
+          .where(and(inArray(userBlocks.blockerId, recipientIds), inArray(userBlocks.blockedId, actorIds)))
+      : Promise.resolve([]),
+  ]);
+  const prefsByUser = new Map(prefRows.map((row) => [row.id, row.prefs ?? {}]));
+  const blocked = new Set(blockRows.map((row) => `${row.blockerId}|${row.blockedId}`));
+  const unique = deduped.filter((row) => {
+    if (row.kind === "moderation") return true;
+    if (prefsByUser.get(row.userId)?.[row.kind] === false) return false;
+    if (row.actorId && blocked.has(`${row.userId}|${row.actorId}`)) return false;
+    return true;
+  });
+  if (unique.length === 0) return;
 
-  /**
-   * 写完之后立刻推一条实时事件。
-   *
-   * 推的是「未读总数 + 最新一条」，不是完整列表：前端拿到未读数就能更新角标，
-   * 而列表要不要重取由它自己决定（在收件箱页就失效缓存重新拉）。
-   * 推全量列表会让每次通知都携带几十条数据，而大部分收件人此刻不在看收件箱。
-   *
-   * 推送失败不影响通知本身：通知已经在库里，前端轮询兜底仍能看到。
-   */
+  await db.insert(notifications).values(unique);
+  void pushForNotifications(unique).catch(() => {});
+
+/** 写完通知推「未读总数 + 最新一条」，推送失败不影响已落库的通知。 */
   try {
     const userIds = [...new Set(unique.map((row) => row.userId))];
+    // 一条 group by 取齐全部收件人的未读数：热门主题回帖时订阅者可能上百，逐人 count 就是上百次往返
+    const counts = await db
+      .select({ userId: notifications.userId, count: sql<number>`count(*)::int` })
+      .from(notifications)
+      .where(and(inArray(notifications.userId, userIds), isNull(notifications.readAt)))
+      .groupBy(notifications.userId);
+    const unreadByUser = new Map(counts.map((row) => [row.userId, row.count]));
     for (const userId of userIds) {
-      const rows = await db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(notifications)
-        .where(and(eq(notifications.userId, userId), isNull(notifications.readAt)));
-      publishToUsers([userId], "notification", { unread: rows[0]?.count ?? 0 });
+      publishToUsers([userId], "notification", { unread: unreadByUser.get(userId) ?? 0 });
     }
   } catch {
     // 实时推送是尽力而为，失败不影响通知落库。
+  }
+}
+
+const PUSH_LABELS: Record<NotifyKind, string> = {
+  reply: "回复了你",
+  mention: "提到了你",
+  thread_post: "回复了你关注的主题",
+  badge: "你获得了新成就",
+  moderation: "管理通知",
+  reward: "打赏了你",
+  follow: "关注了你",
+  watched: "发布了新主题",
+};
+
+/** 站内通知落库后同步一份浏览器推送；文案在这里拼，因为推送没有前端可依赖 */
+async function pushForNotifications(rows: NewNotification[]): Promise<void> {
+  if (!pushEnabled()) return;
+  const actorIds = [...new Set(rows.map((row) => row.actorId).filter((id): id is string => Boolean(id)))];
+  const threadIds = [...new Set(rows.map((row) => row.threadId).filter((id): id is string => Boolean(id)))];
+  const [actors, threadRows] = await Promise.all([
+    actorIds.length > 0
+      ? db
+          .select({ id: users.id, name: users.displayName, handle: users.handle })
+          .from(users)
+          .where(inArray(users.id, actorIds))
+      : Promise.resolve([]),
+    threadIds.length > 0
+      ? db
+          .select({ id: threads.id, title: threads.title, number: threads.number })
+          .from(threads)
+          .where(inArray(threads.id, threadIds))
+      : Promise.resolve([]),
+  ]);
+  const actorById = new Map(actors.map((row) => [row.id, row]));
+  const threadById = new Map(threadRows.map((row) => [row.id, row]));
+  for (const row of rows) {
+    const actor = row.actorId ? actorById.get(row.actorId) : undefined;
+    const thread = row.threadId ? threadById.get(row.threadId) : undefined;
+    const label = PUSH_LABELS[row.kind];
+    await sendPushToUsers([row.userId], {
+      title: actor ? `${actor.name} ${label}` : label,
+      body: thread?.title ?? "",
+      url: thread ? `/t/${thread.number}` : actor ? `/u/${actor.handle}` : "/notifications",
+    });
   }
 }
 
@@ -190,16 +243,7 @@ export async function subscriberIds(threadId: string, excludeUserId: string | nu
   return rows.map((row) => row.userId).filter((id) => id !== excludeUserId);
 }
 
-/**
- * 参与即订阅。
- *
- * 用 tracking 而不是 normal：一个刚在这条主题里说过话的人，
- * 默认想知道的正是「后面还有谁说了什么」。normal 会让他在下一次回来时
- * 发现整条讨论已经走远了，却没收到任何提醒。
- *
- * onConflictDoNothing 而不是 upsert：用户显式设过 muted / watching 时，
- * 一条新回复不该把他手动调过的档位改回去。
- */
+/** 参与即订阅，默认 tracking；onConflictDoNothing 不覆盖用户手设的档位。 */
 export async function ensureSubscription(userId: string, threadId: string): Promise<void> {
   await db
     .insert(subscriptions)

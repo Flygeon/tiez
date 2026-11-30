@@ -2,18 +2,7 @@ import * as React from "react";
 import { ChevronLeft, ChevronRight, Ellipsis } from "lucide-react";
 import { cn } from "../../lib/utils";
 
-/**
- * Pagination — page navigation for long lists and threads.
- *
- * Built from plain buttons plus the shared press/ring utilities rather than
- * Radix: there is no accessibility primitive for "page 3 of 40", only a set of
- * conventions (nav landmark, aria-current on the active page, disabled arrows
- * at the ends) which this component states once so every list agrees.
- *
- * The visible window is computed here, not by the caller: 1 … 4 5 [6] 7 8 … 40
- * is the shape people scan fastest, and leaving it to callers produces a
- * different one on every screen.
- */
+/** 页窗在这里算死（1 … 4 5 [6] 7 8 … 40），a11y 靠 nav 地标与 aria-current */
 
 /** Builds the page window: first, last, current +/- siblings, with gaps. */
 function pageWindow(
@@ -21,8 +10,7 @@ function pageWindow(
   total: number,
   siblings: number,
 ): Array<number | "gap"> {
-  // Below this budget every page fits without ellipsis, which is easier to
-  // scan than "1 … 4 5 6 … 9".
+  // 总页数不超过槽位数就全量展开，比带省略号更好扫
   const slots = siblings * 2 + 5;
   if (total <= slots) {
     return Array.from({ length: total }, (_, i) => i + 1);

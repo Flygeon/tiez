@@ -6,17 +6,7 @@ import { users } from "../apps/api/src/db/schema.ts";
 import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { buildServer } from "../apps/api/src/server.ts";
 
-/**
- * 权限组的集成测试。
- *
- * **为什么要它**：权限组把「谁能做什么」从硬编码的角色判断里搬了出来 ——
- * 判定点分散在治理台、后台、条目编辑三处，任何一处漏读组权限，
- * 用户看到的就是「我明明被加进组了却没有那个按钮」。
- * 这种漏读不会报错，只会静默失效，只能靠「加组 → 能用 → 移出 → 不能用」的往返断言盯住。
- *
- * **为什么自己建组而不是用内置组**：内置组就是四个角色，改它们会让别的测试文件与真实站点一起变。
- * 这里只建 g- 前缀的临时组，并在 after 里删掉。
- */
+/** 权限组：加组→能用→移出→不能用；漏读组权限不会报错，只会静默失效。 */
 
 const PASSWORD = "test-password-12345";
 const GROUP_SLUG = "g-tags";

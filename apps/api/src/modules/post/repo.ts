@@ -1,21 +1,15 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/client.ts";
 import { boards, pollOptions, postRevisions, posts, threadTags, threads, tags, users } from "../../db/schema.ts";
 
-/**
- * 发帖 / 回复的数据访问。
- *
- * 楼层号分配是整个论坛里唯一必须真正串行化的地方，所以它和「插入楼层」
- * 放在同一个事务里（appendPost）。分成两次调用就会出现「号发了但没插入」的空洞，
- * 或者两条楼层拿到同一个号后唯一索引报错。
- */
+/** 发帖 / 回复的数据访问：楼层号分配与插入必须在同一事务串行化。 */
 
 export interface ThreadForWrite {
   id: string;
   boardId: string;
   authorId: string;
   status: "open" | "locked" | "archived";
-  kind: "discussion" | "question" | "announcement" | "poll";
+  kind: "discussion" | "question" | "announcement" | "poll" | "lottery";
   title: string;
 }
 
@@ -50,26 +44,27 @@ export interface NewThreadInput {
   boardId: string;
   authorId: string;
   title: string;
+  /** 用户写的 Markdown 原文，原样存 body_md 供编辑回填。 */
+  bodyMd: string;
+  /** 渲染并净化后的 HTML。 */
   bodyHtml: string;
   bodyText: string;
   titleTokens: string;
   bodyTokens: string;
   tagSlugs: string[];
-  kind: "discussion" | "question" | "announcement" | "poll";
+  kind: "discussion" | "question" | "announcement" | "poll" | "lottery";
   /** 只有投票帖有值，顺序即展示顺序。 */
   pollOptions?: string[];
   pollVisibility: "public" | "after_vote" | "author_only";
+  minTrustLevel?: number;
+  lotteryPrize?: string | null;
+  lotteryWinnerCount?: number;
 }
 
-/**
- * 建主题 + 首楼，同一事务。
- *
- * 首楼固定是第 1 楼（postSeq 初值 1）。这里不查 post_seq 再 +1 再更新，
- * 而是靠一条 update ... returning 拿号：一条语句完成读改写，行锁天然覆盖并发。
- */
+/** 建主题 + 首楼，同一事务；首楼固定第 1 楼，用 update ... returning 拿号以行锁覆盖并发。 */
 export async function createThreadWithFirstPost(
   input: NewThreadInput,
-): Promise<{ threadId: string; postId: string }> {
+): Promise<{ threadId: string; threadNumber: number; postId: string }> {
   return db.transaction(async (tx) => {
     const inserted = await tx
       .insert(threads)
@@ -79,13 +74,16 @@ export async function createThreadWithFirstPost(
         title: input.title,
         kind: input.kind,
         pollVisibility: input.pollVisibility,
+        minTrustLevel: input.minTrustLevel ?? 0,
+        lotteryPrize: input.lotteryPrize ?? null,
+        lotteryWinnerCount: input.lotteryWinnerCount ?? 1,
         titleTokens: input.titleTokens,
         bodyTokens: input.bodyTokens,
         postSeq: 1,
         postCount: 0,
         lastPostedAt: new Date(),
       })
-      .returning({ id: threads.id });
+      .returning({ id: threads.id, number: threads.number });
 
     const thread = inserted[0];
     if (!thread) throw new Error("建主题后没有返回行");
@@ -96,7 +94,7 @@ export async function createThreadWithFirstPost(
         threadId: thread.id,
         authorId: input.authorId,
         floor: 1,
-        bodyMd: input.bodyHtml,
+        bodyMd: input.bodyMd,
         bodyHtml: input.bodyHtml,
         bodyText: input.bodyText,
       })
@@ -120,18 +118,13 @@ export async function createThreadWithFirstPost(
       await attachTags(tx, thread.id, input.tagSlugs);
     }
 
-    return { threadId: thread.id, postId: post.id };
+    return { threadId: thread.id, threadNumber: thread.number, postId: post.id };
   });
 }
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-/**
- * 挂标签。
- *
- * 标签按 slug 复用已有行；不存在就先建。usage_count 跟着加，
- * 它是「热门标签」排序的唯一依据，不能靠事后扫描算（那要 count 整张关系表）。
- */
+/** 挂标签：按 slug 复用或新建，并递增 usage_count（热门标签排序的唯一依据）。 */
 async function attachTags(tx: Tx, threadId: string, slugs: string[]): Promise<void> {
   const unique = [...new Set(slugs.map((slug) => slug.trim().toLowerCase()).filter(Boolean))];
   if (unique.length === 0) return;
@@ -196,20 +189,11 @@ export async function findPostForWrite(id: string): Promise<PostForWrite | null>
   return rows[0] ?? null;
 }
 
-/**
- * 追加一层楼。
- *
- * 事务里的顺序是固定的：
- *   1. update threads set post_seq = post_seq + 1 returning post_seq   —— 拿号，行锁
- *   2. insert posts (floor = 拿到的号)
- *   3. update threads set post_count = post_count + 1, last_posted_at = now()
- *
- * 第 1 步必须在最前面：如果先 insert 再拿号，两次并发会在 insert 上先撞唯一索引，
- * 报出来的是一条 23505，而不是一次干净的重试机会。
- */
+/** 追加楼层在同一事务内先 update ... returning 拿号、再 insert、最后更新 post_count，顺序不可调换。 */
 export async function appendPost(input: {
   threadId: string;
   authorId: string;
+  bodyMd: string;
   bodyHtml: string;
   bodyText: string;
   replyToId?: string | null;
@@ -233,7 +217,7 @@ export async function appendPost(input: {
         floor: seq.postSeq,
         replyToId: input.replyToId ?? null,
         quotePostId: input.quotePostId ?? null,
-        bodyMd: input.bodyHtml,
+        bodyMd: input.bodyMd,
         bodyHtml: input.bodyHtml,
         bodyText: input.bodyText,
       })
@@ -254,18 +238,10 @@ export async function appendPost(input: {
   });
 }
 
-/**
- * 改楼层正文，并留一条修订快照。
- *
- * 写快照的是**改动前的旧内容**（不是新内容）：版本历史的意义是
- * 「这一层以前长什么样」。存新内容的话，第 N 版永远等于当前内容，
- * 历史表就成了当前表的副本。
- *
- * 两者必须同一事务：分两次写会出现「计数+1 但历史里没有这一版」
- * 或反过来，两种都让「已编辑 N 次」失去可信度。
- */
+/** 改楼层正文并留修订快照：快照存改动前旧内容，且与版本号递增同一事务。 */
 export async function updatePostBody(
   postId: string,
+  bodyMd: string,
   bodyHtml: string,
   bodyText: string,
   editorId: string,
@@ -290,7 +266,7 @@ export async function updatePostBody(
     await tx
       .update(posts)
       .set({
-        bodyMd: bodyHtml,
+        bodyMd,
         bodyHtml,
         bodyText,
         editedAt: new Date(),
@@ -300,13 +276,7 @@ export async function updatePostBody(
   });
 }
 
-/**
- * 软删除楼层。
- *
- * 只改 state，不动 floor，也不减 post_seq —— 楼层号必须留洞，
- * 否则用户会看到「第 5 楼」在刷新后变成「第 4 楼」，讨论里的引用全部错位。
- * post_count 要减，它是「有多少条回复」的计数，删了就该少一条。
- */
+/** 软删除楼层只改 state，不减 post_seq（楼层号须留洞），但要减 post_count。 */
 export async function softDeletePost(postId: string, threadId: string): Promise<void> {
   await db.transaction(async (tx) => {
     await tx.update(posts).set({ state: "deleted" }).where(eq(posts.id, postId));
@@ -319,6 +289,32 @@ export async function softDeletePost(postId: string, threadId: string): Promise<
 
 export async function setSolvedPost(threadId: string, postId: string | null): Promise<void> {
   await db.update(threads).set({ solvedPostId: postId }).where(eq(threads.id, threadId));
+}
+
+export interface PostRevisionRow {
+  id: string;
+  bodyMd: string;
+  bodyHtml: string;
+  editorHandle: string;
+  editorDisplayName: string;
+  createdAt: Date;
+}
+
+export async function listPostRevisions(postId: string): Promise<PostRevisionRow[]> {
+  return db
+    .select({
+      id: postRevisions.id,
+      bodyMd: postRevisions.bodyMd,
+      bodyHtml: postRevisions.bodyHtml,
+      editorHandle: users.handle,
+      editorDisplayName: users.displayName,
+      createdAt: postRevisions.createdAt,
+    })
+    .from(postRevisions)
+    .innerJoin(users, eq(postRevisions.editorId, users.id))
+    .where(eq(postRevisions.postId, postId))
+    .orderBy(desc(postRevisions.createdAt))
+    .limit(50);
 }
 
 export async function findPostBelongsToThread(postId: string, threadId: string): Promise<boolean> {
@@ -346,6 +342,7 @@ export async function findPostDetail(postId: string): Promise<{
   threadId: string;
   state: string;
   floor: number;
+  bodyMd: string;
   bodyHtml: string;
   createdAt: Date;
   editedAt: Date | null;
@@ -353,7 +350,6 @@ export async function findPostDetail(postId: string): Promise<{
   authorHandle: string;
   authorDisplayName: string;
   authorAvatarUrl: string | null;
-  authorTitle: string | null;
   authorRole: string;
   authorTrustLevel: number;
   isThreadAuthor: boolean;
@@ -364,6 +360,7 @@ export async function findPostDetail(postId: string): Promise<{
       threadId: posts.threadId,
       state: posts.state,
       floor: posts.floor,
+      bodyMd: posts.bodyMd,
       bodyHtml: posts.bodyHtml,
       createdAt: posts.createdAt,
       editedAt: posts.editedAt,
@@ -371,7 +368,6 @@ export async function findPostDetail(postId: string): Promise<{
       authorHandle: users.handle,
       authorDisplayName: users.displayName,
       authorAvatarUrl: users.avatarUrl,
-      authorTitle: sql<string | null>`(select name from titles where titles.id = users.title_id)`,
       authorRole: users.role,
       authorTrustLevel: users.trustLevel,
       threadAuthorId: threads.authorId,
@@ -391,6 +387,7 @@ export async function findPostDetail(postId: string): Promise<{
     threadId: row.threadId,
     state: row.state,
     floor: row.floor,
+    bodyMd: row.bodyMd,
     bodyHtml: row.bodyHtml,
     createdAt: row.createdAt,
     editedAt: row.editedAt,
@@ -398,7 +395,6 @@ export async function findPostDetail(postId: string): Promise<{
     authorHandle: row.authorHandle,
     authorDisplayName: row.authorDisplayName,
     authorAvatarUrl: row.authorAvatarUrl,
-    authorTitle: row.authorTitle,
     authorRole: row.authorRole,
     authorTrustLevel: row.authorTrustLevel,
     isThreadAuthor: row.threadAuthorId === row.postAuthorId,

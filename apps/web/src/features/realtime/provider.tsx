@@ -1,16 +1,10 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/preact-query";
+import { threadDetailFilter } from "@/features/threads/queries";
+import { apiGet } from "@/lib/api";
 import type { PresencePayload, PostEventPayload } from "@/lib/types";
 
-/**
- * 实时连接（SSE）。
- *
- * 一条连接承载四类事件：notification（未读数变了）、post（订阅的主题有新楼层）、
- * presence（在线名单变了）、ping（服务端心跳）。
- *
- * **断线必须降级到轮询**：SSE 挂掉不等于实时功能消失，用户仍应看到未读数更新。
- * 未登录不建连接：/api/events 要求登录，硬连只会反复 401。
- */
+/** SSE 一条连接承载 notification/post/presence/ping；断线必须降级到轮询，未登录不建连接 */
 
 export interface RealtimeContextValue {
   /** SSE 当前是否连着。false 时未读数靠轮询兜底。 */
@@ -19,18 +13,14 @@ export interface RealtimeContextValue {
   online: string[];
 }
 
-/**
- * 多久收不到任何事件就认为连接已经死了。
- *
- * 服务端每 25 秒发一次 ping，60 秒足以覆盖两次心跳。
- * 之所以需要这个「静默检测」而不是只依赖 error：实测当请求被中间层
- * （代理、防火墙、CDP 拦截）挡住时，EventSource 会一直停在 open 状态、
- * 一次 error 都不发 —— 那时 connected 会永远为 true，轮询永远不会恢复。
- */
+/** 60 秒收不到任何事件即判死：中间层拦截时 EventSource 停在 open 且从不发 error */
 const SILENCE_TIMEOUT_MS = 60_000;
 
 /** 看门狗的检查间隔。比超时短得多，保证发现得及时。 */
 const WATCHDOG_INTERVAL_MS = 15_000;
+
+/** 断线期间在线名单的轮询间隔。与未读数的 20 秒错开：它换的是一个快照，不需要更密。 */
+const PRESENCE_POLL_MS = 60_000;
 
 const RealtimeContext = createContext<RealtimeContextValue>({ connected: false, online: [] });
 
@@ -71,8 +61,7 @@ export function RealtimeProvider({
       };
 
       next.addEventListener("open", markAlive);
-      // 服务端心跳同样是「活着」的证据。漏了它，一条安静但健康的连接
-      // 会在 60 秒后被误判为断开，轮询白白接管。
+      // 心跳同样是存活的证据，漏了它安静但健康的连接会在 60 秒后被误判为断开
       next.addEventListener("ping", markAlive);
 
       next.addEventListener("notification", (event) => {
@@ -87,7 +76,14 @@ export function RealtimeProvider({
         markAlive();
         const data = JSON.parse((event as MessageEvent).data) as PostEventPayload;
         // 只失效这一条主题，不动列表：整体失效会让正在读的列表跳一下。
-        void queryClient.invalidateQueries({ queryKey: ["thread", data.threadId] });
+        // data.threadId 是 UUID，详情按楼号缓存，按缓存内容比对才对得上
+        void queryClient.invalidateQueries(threadDetailFilter(data.threadId));
+      });
+
+      next.addEventListener("message", () => {
+        markAlive();
+        void queryClient.invalidateQueries({ queryKey: ["unread-messages"] });
+        void queryClient.invalidateQueries({ queryKey: ["messages"] });
       });
 
       next.addEventListener("presence", (event) => {
@@ -105,12 +101,7 @@ export function RealtimeProvider({
 
     connect();
 
-    /**
-     * 看门狗：静默超过阈值就主动断开并重建。
-     *
-     * 主动 close 是为了让 EventSource 内部状态归零 —— 一条卡在 open 的
-     * 连接既不会发事件也不会报错，留着它只会让 connected 一直错下去。
-     */
+    /** 静默超时就主动 close 再重建：卡在 open 的连接不 close 会一直误判为已连接 */
     const watchdog = setInterval(() => {
       if (disposed) return;
       if (Date.now() - lastEventAt <= SILENCE_TIMEOUT_MS) return;
@@ -140,6 +131,39 @@ export function RealtimeProvider({
       source = null;
     };
   }, [enabled, queryClient]);
+
+  /** presence 只在有人上下线时推，断线期间名单会停住，故未连上时先取快照再 60 秒轮询 */
+  useEffect(() => {
+    if (!enabled) {
+      setOnline([]);
+      return;
+    }
+    if (connected) return;
+
+    let disposed = false;
+    let controller: AbortController | null = null;
+
+    async function load(): Promise<void> {
+      controller?.abort();
+      const next = new AbortController();
+      controller = next;
+      try {
+        const data = await apiGet<PresencePayload>("/api/presence", next.signal);
+        if (!disposed) setOnline(data.online);
+      } catch {
+        // 断线期间取不到是常态，等下一次轮询。
+      }
+    }
+
+    void load();
+    const timer = setInterval(() => void load(), PRESENCE_POLL_MS);
+
+    return () => {
+      disposed = true;
+      controller?.abort();
+      clearInterval(timer);
+    };
+  }, [enabled, connected]);
 
   return (
     <RealtimeContext.Provider value={{ connected, online }}>

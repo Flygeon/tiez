@@ -34,9 +34,11 @@
     "db:generate": "npm run db:generate --workspace @tiez/api",
     "db:migrate": "npm run db:migrate --workspace @tiez/api",
     "db:seed": "npm run db:seed --workspace @tiez/api",
-    "build": "npm run build --workspaces --if-present"
+    "build": "npm run build --workspaces --if-present",
+    "test:e2e": "playwright test"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",

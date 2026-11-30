@@ -19,19 +19,7 @@ import { OAuthButtons } from "@/features/auth/oauth-buttons";
 import { PasskeyLoginButton } from "@/features/auth/passkey-login-button";
 import { usePublicConfig } from "@/features/search/queries";
 
-/**
- * 登录与注册共用一屏。
- *
- * 不是懒 —— 两个表单的字段几乎不重叠，但它们共享同一件事：
- * 「在这个站上证明你是谁」。分成两屏的结果是用户在两屏之间来回跳，
- * 而每一屏都要自己处理「是不是填错了这边」。
- *
- * 错误处理分三类，因为用户的下一步动作完全不同：
- *   fieldErrors → 改那个字段；整体 message → 重试；网络失败 → 检查网络。
- *
- * 这一屏不套外壳（spec 7.2）：登录时用户还没有身份，侧栏里的「我参与的」
- * 「未读 12」都是空承诺；等他真的登录进来，外壳会自然出现。
- */
+/** 登录与注册共用一屏，错误分字段/整体/网络三类；未登录不套外壳，侧栏配额是空承诺 */
 
 export interface LoginScreenProps {
   /** preact-iso 把 /login 与 /register 映射到同一组件时用 route 区分。 */
@@ -42,11 +30,7 @@ export function LoginScreen({ mode = "login" }: LoginScreenProps) {
   const { login, register } = useSession();
   const { route, query } = useLocation();
 
-  /**
-   * 第三方登录失败时，服务端把人送回这里并带上原因（它没法在对方域名下
-   * 弹一条本站的提示）。映射成一句人话，认不出的码就不显示，
-   * 免得把内部错误标识糊到用户脸上。
-   */
+  /** 服务端在对方域名下弹不了提示，只能带 oauth_error 跳回本站，认不出的码不显示 */
   const oauthErrorText =
     query?.oauth_error === "no_email"
       ? "这个第三方账号没有可用邮箱，无法登录"
@@ -57,8 +41,7 @@ export function LoginScreen({ mode = "login" }: LoginScreenProps) {
           : null;
   const { data: config } = usePublicConfig();
 
-  // 注册方式由站点设置决定。没拿到配置时按「开放」处理：
-  // 猜成关闭会让刚部署完、还没读到配置的人以为这里不给注册。
+  // 没拿到配置时按「开放」处理：猜成关闭会让刚部署完的人以为这里不给注册
   const registrationMode = config?.registrationMode ?? "open";
 
   const [identifier, setIdentifier] = useState("");
@@ -74,18 +57,14 @@ export function LoginScreen({ mode = "login" }: LoginScreenProps) {
 
   const isRegister = mode === "register";
 
-  /**
-   * 只有「关闭注册」才挡掉表单。「仅限邀请」不挡 —— 那种模式下用户是拿着
-   * 邀请码点进来的，把表单藏起来他就没地方填码。
-   */
+  /** 只有 closed 挡表单：「仅限邀请」下用户是拿码进来的，藏了表单就没处填 */
   const blocked = isRegister && registrationMode === "closed";
 
   function errorOf(field: string): string | undefined {
     return fieldErrors[field];
   }
 
-  // FormEvent 是 React 类型（运行时是原生 submit 事件）：JSX 类型统一走 React，
-  // 这样设计系统的 onSubmit 签名与应用层写的一致。
+  // FormEvent 是 React 类型（运行时是原生 submit）：JSX 类型统一走 React 才与设计系统签名一致
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setSubmitting(true);
@@ -104,8 +83,7 @@ export function LoginScreen({ mode = "login" }: LoginScreenProps) {
       } else {
         await login(identifier, password);
       }
-      // 登录后回到首页。不用 history.back() —— 用户可能是直接打开 /login 的，
-      // 那时上一页是外部站点。
+      // 回首页不走 history.back()：用户可能直接打开 /login，上一页是外部站点
       route("/");
     } catch (error) {
       if (error instanceof ApiError) {
@@ -124,9 +102,30 @@ export function LoginScreen({ mode = "login" }: LoginScreenProps) {
     }
   }
 
+  const siteTitle = config?.siteTitle ?? "Tiez";
+  const logoUrl = config?.logoUrl ?? "";
+
   return (
     <div className="flex min-h-dvh items-center justify-center bg-background px-4 md:px-6 py-16 text-foreground">
       <div className="w-full max-w-md">
+        <a href="/" className="mb-6 flex items-center justify-center gap-2.5">
+          {logoUrl ? (
+            <img
+              src={logoUrl}
+              alt=""
+              aria-hidden
+              className="size-8 shrink-0 rounded-sm object-contain"
+            />
+          ) : (
+            <span
+              aria-hidden
+              className="grid size-8 shrink-0 place-items-center rounded-sm bg-primary font-mono text-sm font-bold text-primary-foreground"
+            >
+              {siteTitle.slice(0, 1).toUpperCase()}
+            </span>
+          )}
+          <span className="text-base font-semibold tracking-tight">{siteTitle}</span>
+        </a>
         <Card>
           <CardHeader>
             <CardTitle>{isRegister ? "注册" : "登录"}</CardTitle>

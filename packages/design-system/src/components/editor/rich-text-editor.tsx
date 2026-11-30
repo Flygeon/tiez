@@ -12,22 +12,13 @@ export interface RichTextEditorProps {
   /** Initial HTML content. The editor is uncontrolled after mount. */
   content?: string;
   placeholder?: string;
-  /**
-   * Accessible name for the contenteditable surface. A `contenteditable` with
-   * `role="textbox"` has no text content of its own that a screen reader can
-   * borrow, so it needs an explicit name. Defaults to the placeholder.
-   */
+  /** contenteditable + role="textbox" 自身没有可借用的可读文本，必须显式命名，默认取 placeholder */
   ariaLabel?: string;
   className?: string;
   /** Receives the editor instance for host-level commands (save, focus). */
   onReady?: (editor: Editor) => void;
   editable?: boolean;
-  /**
-   * 插入图片。宿主负责上传，返回图片地址；返回 null 表示放弃插入。
-   *
-   * 编辑器只管「挑一个文件、问宿主要地址、把图放进去」，
-   * 不认识上传接口、也不知道文件存到了哪里 —— 那属于宿主的事。
-   */
+  /** 宿主负责上传并返回图片地址，null 表示放弃；编辑器不认识上传接口与存储位置 */
   onImageUpload?: (file: File) => Promise<string | null>;
 }
 
@@ -72,8 +63,7 @@ export function RichTextEditor({
       Placeholder.configure({ placeholder }),
       TextAlign.configure({ types: ["heading", "paragraph"] }),
       Highlight.configure({ multicolor: false }),
-      // 图片按块级元素插入。不收 base64：一张内联图就能把正文撑到几 MB，
-      // 而正文要进检索、要进列表摘要，没道理背着图片走。
+      // 图片按块插入且禁 base64：内联图会把正文撑到几 MB，而正文要进检索与摘要
       Image.configure({ inline: false, allowBase64: false }),
     ],
     content,

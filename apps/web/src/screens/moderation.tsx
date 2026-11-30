@@ -3,8 +3,10 @@ import {
   Badge,
   Banner,
   Button,
+  Checkbox,
   ConfirmDialog,
   EmptyState,
+  Input,
   Skeleton,
   Table,
   TableBody,
@@ -12,9 +14,8 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-  Tabs,
-  TabsList,
-  TabsTrigger,
+  Segmented,
+  SegmentedItem,
 } from "@flygeon/design-system";
 import { useLocation } from "preact-iso";
 import { ApiError } from "@/lib/api";
@@ -24,6 +25,7 @@ import {
   flattenReports,
   useAdminUsers,
   useAuditLog,
+  useBatchResolveReports,
   useDeleteUser,
   useReports,
   useResolveReport,
@@ -32,13 +34,7 @@ import {
 } from "@/features/search/queries";
 import type { ReportItem, ReportStatus } from "@/lib/types";
 
-/**
- * 治理台。
- *
- * 两个视角：举报队列（要处理的事）与审计日志（已经做过的事）。
- * 放同一屏而不是两个页面：处置完一条举报后紧接着就该能核对
- * 「刚才那一下记上了没有」，分屏会让这个复核变成两跳。
- */
+/** 举报队列与审计日志同屏：处置完一条就该能核对刚才记上没，分屏会让复核多一跳 */
 
 const STATUS_LABEL: Record<ReportStatus, string> = {
   open: "待处理",
@@ -56,13 +52,26 @@ function ReportRow({
   report,
   onResolve,
   onHide,
+  selected,
+  onSelect,
 }: {
   report: ReportItem;
   onResolve: (id: string, status: "accepted" | "rejected") => void;
   onHide: (postId: string) => void;
+  selected: boolean;
+  onSelect: (checked: boolean) => void;
 }) {
   return (
     <TableRow>
+      <TableCell>
+        {report.status === "open" ? (
+          <Checkbox
+            checked={selected}
+            onCheckedChange={(checked) => onSelect(checked === true)}
+            aria-label="选中这条举报"
+          />
+        ) : null}
+      </TableCell>
       <TableCell className="whitespace-nowrap">
         <Badge variant={STATUS_VARIANT[report.status]} size="sm" dot>
           {STATUS_LABEL[report.status]}
@@ -74,7 +83,7 @@ function ReportRow({
           <a
             href={
               "/t/" +
-              report.thread.id +
+              report.thread.number +
               (report.post ? "#floor-" + report.post.floor : "")
             }
             className="hover:underline"
@@ -120,15 +129,7 @@ function ReportRow({
 }
 
 
-/**
- * 用户处置面板。
- *
- * 两个动作的权限不同，界面上也要能看出来：
- *   封禁 —— 维护者即可，可逆（再点一次解封）
- *   删除 —— 仅管理员，且不可逆
- * 删除按钮只对管理员出现，而不是「所有人可见但点了报错」：
- * 后者会让维护者以为系统坏了。
- */
+/** 封禁维护者即可且可逆，删除仅管理员且不可逆；删除按钮只对管理员出现，免得维护者以为系统坏了 */
 function UsersPanel({ selfId, isAdmin }: { selfId: string; isAdmin: boolean }) {
   const usersQuery = useAdminUsers({ q: "", role: "all", status: "all", offset: 0 }, true);
   const setSuspension = useSetSuspension();
@@ -280,8 +281,33 @@ export function ModerationScreen() {
   const reportPages = flattenReports(reportsQuery.data?.pages);
   const reports = reportPages.reports;
 
-  const auditQuery = useAuditLog(Boolean(user) && isModerator && tab === "audit");
-  const logs = flattenAudit(auditQuery.data?.pages).logs;
+  const [auditActorDraft, setAuditActorDraft] = useState("");
+  const [auditActionDraft, setAuditActionDraft] = useState("");
+  const [auditFilter, setAuditFilter] = useState({ actor: "", action: "" });
+  const auditQuery = useAuditLog(Boolean(user) && isModerator && tab === "audit", auditFilter);
+  const auditPages = flattenAudit(auditQuery.data?.pages);
+  const logs = auditPages.logs;
+
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const openIds = reports.filter((report) => report.status === "open").map((report) => report.id);
+  // 列表刷新后已处理的会掉出 open，选中集只保留仍可处理的
+  const selectedIds = openIds.filter((id) => selected.has(id));
+  const batch = useBatchResolveReports();
+
+  function runBatch(next: "accepted" | "rejected") {
+    batch.mutate(
+      { ids: selectedIds, status: next },
+      {
+        onSuccess: (result) => {
+          setSelected(new Set());
+          if (result.done < result.total) {
+            setActionError(`${result.total - result.done} 条没有处理成功（可能已被别人处理）`);
+          }
+        },
+        onError: reportError,
+      },
+    );
+  }
 
   const resolve = useResolveReport();
   const setVisibility = useSetPostVisibility();
@@ -329,17 +355,15 @@ export function ModerationScreen() {
         </Banner>
       ) : null}
 
-      <Tabs
+      <Segmented
         value={tab}
         onValueChange={(value) => setTab(value as "queue" | "audit" | "users")}
         className="mt-4"
       >
-        <TabsList>
-          <TabsTrigger value="queue">举报队列</TabsTrigger>
-          <TabsTrigger value="users">用户处置</TabsTrigger>
-          <TabsTrigger value="audit">审计日志</TabsTrigger>
-        </TabsList>
-      </Tabs>
+        <SegmentedItem value="queue">举报队列</SegmentedItem>
+        <SegmentedItem value="users">用户处置</SegmentedItem>
+        <SegmentedItem value="audit">审计日志</SegmentedItem>
+      </Segmented>
 
       {tab === "users" ? (
         <UsersPanel selfId={user?.id ?? ""} isAdmin={user?.capabilities.includes("admin:users") === true} />
@@ -358,6 +382,27 @@ export function ModerationScreen() {
                 {value === "all" ? "全部" : STATUS_LABEL[value]}
               </Button>
             ))}
+            {selectedIds.length > 0 ? (
+              <div className="ml-auto flex items-center gap-2">
+                <span className="text-xs text-muted-foreground">已选 {selectedIds.length} 条</span>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={batch.isPending}
+                  onClick={() => runBatch("accepted")}
+                >
+                  批量接受
+                </Button>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={batch.isPending}
+                  onClick={() => runBatch("rejected")}
+                >
+                  批量驳回
+                </Button>
+              </div>
+            ) : null}
           </div>
 
           {reportsQuery.isPending ? <Skeleton className="mt-3 h-32 w-full" /> : null}
@@ -377,6 +422,13 @@ export function ModerationScreen() {
               <Table>
                 <TableHeader>
                   <TableRow>
+                    <TableHead>
+                      <Checkbox
+                        checked={openIds.length > 0 && selectedIds.length === openIds.length}
+                        onCheckedChange={(checked) => setSelected(checked === true ? new Set(openIds) : new Set())}
+                        aria-label="全选待处理"
+                      />
+                    </TableHead>
                     <TableHead>状态</TableHead>
                     <TableHead>理由</TableHead>
                     <TableHead>目标</TableHead>
@@ -394,6 +446,13 @@ export function ModerationScreen() {
                         resolve.mutate({ id, status: next }, { onError: reportError })
                       }
                       onHide={(postId) => setPendingHide(postId)}
+                      selected={selected.has(report.id)}
+                      onSelect={(checked) => {
+                        const next = new Set(selected);
+                        if (checked) next.add(report.id);
+                        else next.delete(report.id);
+                        setSelected(next);
+                      }}
                     />
                   ))}
                 </TableBody>
@@ -405,6 +464,36 @@ export function ModerationScreen() {
 
       {tab === "audit" ? (
         <div className="mt-4">
+          <form
+            className="mb-3 flex flex-wrap items-center gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              setAuditFilter({
+                actor: auditActorDraft.trim().replace(/^@/, ""),
+                action: auditActionDraft.trim(),
+              });
+            }}
+          >
+            <Input
+              name="actor"
+              value={auditActorDraft}
+              placeholder="操作者 @handle"
+              aria-label="操作者"
+              className="h-8 w-40"
+              onInput={(event) => setAuditActorDraft((event.target as HTMLInputElement).value)}
+            />
+            <Input
+              name="action"
+              value={auditActionDraft}
+              placeholder="动作，如 post"
+              aria-label="动作"
+              className="h-8 w-40"
+              onInput={(event) => setAuditActionDraft((event.target as HTMLInputElement).value)}
+            />
+            <Button type="submit" variant="outline" size="sm">
+              筛选
+            </Button>
+          </form>
           {auditQuery.isPending ? <Skeleton className="h-32 w-full" /> : null}
           {logs.length === 0 && auditQuery.isSuccess ? <EmptyState title="还没有审计记录" /> : null}
           {logs.length > 0 ? (

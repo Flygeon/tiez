@@ -20,14 +20,7 @@ import {
   type OAuthLinkResult,
 } from "./service.ts";
 
-/**
- * 第三方登录路由。
- *
- * 每个已配置的提供方注册两样东西：@fastify/oauth2 的实例（它自带
- * /start 跳转并负责 state/PKCE cookie），以及本模块的 /callback。
- * 未配置的提供方连路由都不存在 —— 「按钮在、路由不在」这种半残状态
- * 在 providers.ts 里就已经排掉了。
- */
+/** 每个已配置提供方注册 @fastify/oauth2 实例与 /callback，未配置的连路由都不存在 */
 
 interface OAuth2Namespace {
   getAccessTokenFromAuthorizationCodeFlow(
@@ -35,12 +28,7 @@ interface OAuth2Namespace {
   ): Promise<{ token: { access_token: string } }>;
 }
 
-/**
- * 取插件挂在 app 上的命名空间。
- *
- * 插件按 name 装饰成 oauth2<Name>，name 是运行时变量（"github" / "oidc"），
- * TypeScript 的模板字面量索引签名认不出运行时字符串，这里收窄一次。
- */
+/** 插件按运行时 name 装饰成 oauth2<Name>，模板字面量索引签名认不出，这里收窄一次 */
 function oauth2NamespaceOf(app: FastifyInstance, id: OAuthProviderId): OAuth2Namespace {
   const key = id === "github" ? "oauth2Github" : "oauth2Oidc";
   const namespace = (app as unknown as Record<string, OAuth2Namespace | undefined>)[key];
@@ -57,12 +45,7 @@ function redirectToLogin(reply: FastifyReply, code: string): FastifyReply {
   return reply.redirect(`${env.WEB_ORIGIN}/login?oauth_error=${code}`);
 }
 
-/**
- * 授权成功后的落点。
- *
- * 「绑定」与「登录」的区别就在这一处：绑定是给已登录的人加一把钥匙，
- * 会话没变，所以回设置页；登录要换人，必须轮换会话 id（防会话固定）。
- */
+/** 绑定回设置页且不换会话；登录必须轮换会话 id 防会话固定 */
 async function finishAuthorization(
   request: FastifyRequest,
   reply: FastifyReply,
@@ -84,8 +67,7 @@ async function finishAuthorization(
 export async function oauthRoutes(app: FastifyInstance): Promise<void> {
   const secureCookies = env.NODE_ENV === "production";
 
-  // 凭据存在库里，而这里必须在 listen 之前装配好路由 ——
-  // 所以启动时读一次；后台保存凭据后要重启才生效，后台会提示这一点。
+  // 凭据存在库里但路由须在 listen 前装配，启动时读一次，改凭据要重启
   const settings = await getSettings();
 
   for (const provider of configuredOAuthProviders(settings)) {
@@ -108,15 +90,14 @@ export async function oauthRoutes(app: FastifyInstance): Promise<void> {
           },
       callbackUri: config.callbackUri,
       startRedirectPath: `/api/auth/oauth/${provider.id}/start`,
-      // 每个提供方一份独立的 state / verifier cookie：同名 cookie 会让
-      // 「先点 GitHub、再点 SSO」的两次授权互相踩掉对方的状态。
+      // 每个提供方一份独立的 state 与 verifier cookie，同名会互相踩掉状态
       redirectStateCookieName: `oauth2_state_${provider.id}`,
       verifierCookieName: `oauth2_verifier_${provider.id}`,
       cookie: { httpOnly: true, sameSite: "lax", secure: secureCookies },
       ...(config.discoveryIssuer
         ? {
             discovery: { issuer: config.discoveryIssuer },
-            // OIDC 规范要求公共客户端用 PKCE；GitHub 的 OAuth App 不认这套参数。
+            // OIDC 规范要求公共客户端用 PKCE；GitHub 的 OAuth App 不认这套参数
             pkce: "S256" as const,
           }
         : {}),
@@ -146,12 +127,7 @@ export async function oauthRoutes(app: FastifyInstance): Promise<void> {
     });
   }
 
-  /**
-   * 没配置的提供方也留一条兜底。
-   *
-   * 用户手上的链接可能来自提供方后台（回调地址填错）或旧书签，
-   * 这时候回 400 比 Fastify 默认的 404 更接近事实：请求本身不成立。
-   */
+  /** 未配置提供方的回调兜底回 400，比默认 404 更接近事实 */
   app.get<{ Params: { provider: string } }>(
     "/api/auth/oauth/:provider/callback",
     async (_request, reply) =>

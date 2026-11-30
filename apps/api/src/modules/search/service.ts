@@ -2,23 +2,13 @@ import { clampLimit, decodeCursor, encodeCursor } from "../../lib/cursor.ts";
 import { validationFailed } from "../../lib/errors.ts";
 import { buildSnippet, keywordsOf } from "../../lib/highlight.ts";
 import { tokenizeQuery } from "../../lib/tokens.ts";
-import { searchEntries, searchThreads, suggest, type SearchSort } from "./repo.ts";
+import { searchThreads, suggest, type SearchSort } from "./repo.ts";
 
-/**
- * 检索的业务逻辑。
- *
- * 两个细节值得单独说：
- *
- * 1. 查询串必须和写入走同一套分词（tokenizeQuery）。「表单状态」在写入时
- *    被切成「表单 状态」，查询时若原样传给 websearch_to_tsquery，数据库
- *    会把它当一个词，永远匹配不上。
- *
- * 2. 高亮在 Node 侧拼（见 lib/highlight.ts）。ts_headline 对连续中文
- *    产不出 <mark>，因为它按空白切词，而正文里的中文没有空白。
- */
+/** 检索业务逻辑：查询须与写入同一套分词，高亮在 Node 侧拼。 */
 
 export interface SearchResultItem {
   id: string;
+  number: number;
   title: string;
   /** 带 <mark> 的片段，已转义，前端直接渲染。 */
   highlight: string;
@@ -40,23 +30,21 @@ export interface SearchParams {
   board?: string;
   tag?: string;
   sort?: string;
+  /** 作者 handle，可带 @ */
+  author?: string;
+  /** 时间范围：day / week / month / year，其余为不限 */
+  range?: string;
+  /** "1" 只看已解决 */
+  solved?: string;
   cursor?: string;
   limit?: string;
 }
 
-export interface EntrySearchItem {
-  id: string;
-  slug: string;
-  title: string;
-  highlight: string;
-  updatedAt: string;
-  rank: number;
-}
+const RANGE_DAYS: Record<string, number> = { day: 1, week: 7, month: 30, year: 365 };
 
 export async function runSearch(params: SearchParams): Promise<{
   results: SearchResultItem[];
-  /** 只在第一页返回：条目数量少，翻页时不必重复带。 */
-  entries: EntrySearchItem[];
+  users: Array<{ handle: string; displayName: string }>;
   nextCursor: string | null;
   total: number | null;
 }> {
@@ -72,8 +60,7 @@ export async function runSearch(params: SearchParams): Promise<{
   const limit = clampLimit(params.limit);
 
   const tsQuery = tokenizeQuery(raw);
-  // 分词之后什么都没剩（比如输入全是标点），tsquery 会是空的，
-  // 那样 WHERE 子句恒假——不如直接告诉用户没有可检索的词。
+  // 分词后为空（如全是标点）时 tsquery 恒假，直接返回无结果。
   if (tsQuery.trim().length === 0) {
     throw validationFailed("检索词里没有可检索的内容", [
       { field: "q", message: "请换一个检索词" },
@@ -89,24 +76,23 @@ export async function runSearch(params: SearchParams): Promise<{
     keywords,
     boardSlug: params.board,
     tagSlug: params.tag,
+    authorHandle: params.author?.trim().replace(/^@/, "") || undefined,
+    since: params.range && RANGE_DAYS[params.range]
+      ? new Date(Date.now() - RANGE_DAYS[params.range]! * 86_400_000)
+      : undefined,
+    solvedOnly: params.solved === "1",
     sort,
     after,
     limit,
   });
 
-  const entryRows = params.cursor ? [] : await searchEntries(tsQuery);
+  const userRows = params.cursor ? [] : (await suggest(raw)).users;
 
   return {
-    entries: entryRows.map((row) => ({
-      id: row.id,
-      slug: row.slug,
-      title: row.title,
-      highlight: buildSnippet(row.bodyText, keywords),
-      updatedAt: row.updatedAt.toISOString(),
-      rank: Number(row.rank),
-    })),
+    users: userRows,
     results: rows.map((row) => ({
       id: row.id,
+      number: row.number,
       title: row.title,
       highlight: buildSnippet(row.bodyText, keywords),
       postCount: row.postCount,
@@ -122,8 +108,7 @@ export async function runSearch(params: SearchParams): Promise<{
       rank: Number(row.rank),
     })),
     nextCursor: nextCursor ? encodeCursor(nextCursor) : null,
-    // 不返回总数：count(*) over() 在游标分页里每页都算一遍全表，
-    // 而界面从来不显示「共 N 条」——它们显示的是「还有更多」。
+    // 不返回总数：游标分页每页算全表，界面只显示「还有更多」。
     total: null,
   };
 }
@@ -134,8 +119,7 @@ export async function runSuggest(q: string): Promise<{
   users: Array<{ handle: string; displayName: string }>;
 }> {
   const trimmed = q.trim();
-  // 空查询不查库：前缀补全在输入第一个字符之前没有意义，
-  // 而三张表各扫一遍的成本不该由「刚点进搜索框」触发。
+  // 空查询不查库：前缀补全在首字符前无意义。
   if (trimmed.length === 0) return { titles: [], tags: [], users: [] };
   return suggest(trimmed);
 }

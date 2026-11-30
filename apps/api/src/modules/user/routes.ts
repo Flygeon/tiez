@@ -1,25 +1,51 @@
 import type { FastifyInstance } from "fastify";
+import { and, ilike, ne, or } from "drizzle-orm";
+import { db } from "../../db/client.ts";
+import { users } from "../../db/schema.ts";
 import { currentUser } from "../../lib/session.ts";
 import { loadTrustProgress } from "./trust.ts";
-import { getProfile, getProfileThreads } from "./service.ts";
+import { getProfile, getProfilePosts, getProfileThreads } from "./service.ts";
 
 export async function userRoutes(app: FastifyInstance): Promise<void> {
+  /** @提及自动补全候选；必须注册在 /api/users/:handle 之前。 */
+  app.get<{ Querystring: { q?: string } }>("/api/users/suggest", async (request) => {
+    const q = (request.query.q ?? "").trim();
+    if (!q) return { users: [] };
+    const pattern = `%${q.replace(/[%_\\]/g, "\\$&")}%`;
+    const rows = await db
+      .select({
+        handle: users.handle,
+        displayName: users.displayName,
+        avatarUrl: users.avatarUrl,
+      })
+      .from(users)
+      .where(
+        and(
+          ne(users.status, "deleted"),
+          or(ilike(users.handle, pattern), ilike(users.displayName, pattern)),
+        ),
+      )
+      .limit(8);
+    return { users: rows };
+  });
+
   /** 公开资料。不需要登录：成员主页是社区的名片。 */
-  app.get<{ Params: { handle: string } }>("/api/users/:handle", async (request) =>
-    getProfile(request.params.handle),
-  );
+  app.get<{ Params: { handle: string } }>("/api/users/:handle", async (request) => {
+    const viewer = await currentUser(request);
+    return getProfile(request.params.handle, viewer?.id ?? null);
+  });
 
   app.get<{ Params: { handle: string } }>("/api/users/:handle/threads", async (request) => {
     const threads = await getProfileThreads(request.params.handle);
     return { threads };
   });
 
-  /**
-   * 我的信任等级进度：离下一档还差什么。
-   *
-   * 只给本人：别人的统计（读了多少帖、停留多久）是行为痕迹，
-   * 公开页面上只展示等级本身（PublicProfile.trustLevel），不展示过程。
-   */
+  app.get<{ Params: { handle: string } }>("/api/users/:handle/posts", async (request) => {
+    const posts = await getProfilePosts(request.params.handle);
+    return { posts };
+  });
+
+  /** 我的信任等级进度只给本人：读帖与停留是行为痕迹，公开页只展示等级本身。 */
   app.get("/api/users/me/trust", async (request) => {
     const user = await currentUser(request);
     if (!user) return { progress: null };

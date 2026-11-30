@@ -3,12 +3,7 @@ import { useCastVote } from "@/features/posts/mutations";
 import { useSession } from "@/features/auth/session";
 import type { PollPayload } from "@/lib/types";
 
-/**
- * 投票卡片。
- *
- * 一行一个选项：按钮负责投票与改票，旁边是票数与占比，下面一条进度条。
- * 不用单选组再配一个「提交」：投票只有一次点击的决策量，多一步提交只是多一步。
- */
+/** 一行一个选项，按钮即投票或改票；投票只有一次点击的决策量，不另设提交 */
 export interface PollCardProps {
   threadId: string;
   poll: PollPayload;

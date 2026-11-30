@@ -1,14 +1,8 @@
 import { and, desc, eq, lt, or, sql, type SQL } from "drizzle-orm";
 import { db } from "../../db/client.ts";
-import { boards, entries, posts, tags, threadTags, threads, users } from "../../db/schema.ts";
+import { boards, tags, threadTags, threads, users } from "../../db/schema.ts";
 
-/**
- * 检索的数据层。
- *
- * 走 threads.search_vector（由 title_tokens / body_tokens 生成的 tsvector），
- * 关键词向量在 service 层用 jieba 切好传进来——数据库这边只认 'simple' 配置，
- * 因为它只需要按空格切分已经分好的词。
- */
+/** 检索数据层：走 threads.search_vector，关键词由 service 用 jieba 切好后传入。 */
 
 export type SearchSort = "relevance" | "newest";
 
@@ -19,6 +13,11 @@ export interface SearchQuery {
   keywords: string[];
   boardSlug?: string;
   tagSlug?: string;
+  /** 作者 handle */
+  authorHandle?: string;
+  /** 只要发布于此刻之后的主题 */
+  since?: Date;
+  solvedOnly?: boolean;
   sort: SearchSort;
   after?: { key: string; id: string };
   limit: number;
@@ -26,6 +25,7 @@ export interface SearchQuery {
 
 export interface SearchRow {
   id: string;
+  number: number;
   title: string;
   postCount: number;
   viewCount: number;
@@ -45,14 +45,7 @@ export interface SearchRow {
   bodyText: string;
 }
 
-/**
- * 检索。
- *
- * 两个排序的断点不同：
- *   relevance —— (rank, id)，rank 是浮点，不能用 createdAt
- *   newest    —— (lastPostedAt, id)
- * 游标里记着 key 的原样字符串，这里按排序还原成对应类型。
- */
+/** 检索分页两排序断点不同：relevance 用 (rank, id)，newest 用 (lastPostedAt, id)。 */
 export async function searchThreads(
   query: SearchQuery,
 ): Promise<{ rows: SearchRow[]; nextCursor: { key: string; id: string } | null }> {
@@ -70,6 +63,16 @@ export async function searchThreads(
     conditions.push(
       sql`exists (select 1 from ${threadTags} inner join ${tags} on ${tags.id} = ${threadTags.tagId} where ${threadTags.threadId} = ${threads.id} and lower(${tags.slug}) = lower(${query.tagSlug}))`,
     );
+  }
+
+  if (query.authorHandle) {
+    conditions.push(sql`lower(${users.handle}) = lower(${query.authorHandle})`);
+  }
+  if (query.since) {
+    conditions.push(sql`${threads.createdAt} >= ${query.since}`);
+  }
+  if (query.solvedOnly) {
+    conditions.push(sql`${threads.solvedPostId} is not null`);
   }
 
   const rankExpr = sql<number>`ts_rank(${threads.searchVector}, websearch_to_tsquery('simple', ${query.tsQuery}))`;
@@ -96,6 +99,7 @@ export async function searchThreads(
   const rows = await db
     .select({
       id: threads.id,
+      number: threads.number,
       title: threads.title,
       postCount: threads.postCount,
       viewCount: threads.viewCount,
@@ -110,8 +114,7 @@ export async function searchThreads(
       authorHandle: users.handle,
       authorDisplayName: users.displayName,
       rank: rankExpr,
-      // 首楼的正文。用子查询而不是 join posts：一个主题有很多楼层，
-      // join 之后要再去重，而这里只需要 floor = 1 的那一条。
+      // 首楼正文用子查询取 floor = 1，避免 join 后去重。
       bodyText: sql<string>`coalesce((
         select p.body_text from posts p
         where p.thread_id = ${threads.id} and p.floor = 1 and p.state = 'visible'
@@ -139,59 +142,13 @@ export async function searchThreads(
   return { rows: page, nextCursor };
 }
 
-export interface EntrySearchRow {
-  id: string;
-  slug: string;
-  title: string;
-  bodyText: string;
-  updatedAt: Date;
-  rank: number;
-}
-
-/**
- * 条目检索。
- *
- * 条目与主题共用一个检索框，但不共用游标分页：条目是少量、稳定的文档
- * （一个站通常几十到几百条），把前几条直接挂在第一页顶上，比让用户
- * 在两个页签之间来回切换有用得多。
- *
- * 只查已发布的：草稿是作者自己还没想好的东西，被搜到等于把草稿箱敞开。
- */
-export async function searchEntries(tsQuery: string, limit = 5): Promise<EntrySearchRow[]> {
-  const rankExpr = sql<number>`ts_rank(${entries.searchVector}, websearch_to_tsquery('simple', ${tsQuery}))`;
-
-  return db
-    .select({
-      id: entries.id,
-      slug: entries.slug,
-      title: entries.title,
-      bodyText: entries.bodyText,
-      updatedAt: entries.updatedAt,
-      rank: rankExpr,
-    })
-    .from(entries)
-    .where(
-      and(
-        sql`${entries.status} = 'published'`,
-        sql`${entries.searchVector} @@ websearch_to_tsquery('simple', ${tsQuery})`,
-      ),
-    )
-    .orderBy(desc(rankExpr), desc(entries.updatedAt))
-    .limit(limit);
-}
-
 export interface SuggestRow {
   titles: Array<{ id: string; title: string }>;
   tags: Array<{ slug: string; name: string; usageCount: number }>;
   users: Array<{ handle: string; displayName: string }>;
 }
 
-/**
- * 前缀补全：标题、标签、成员三路各取几条。
- *
- * 标题走 trgm 相似度而不是 tsquery：补全是「打了一半」，
- * 「把表单」还没有完整的词，tsquery 拼不出合法查询。
- */
+/** 前缀补全：标题走 trgm 相似度，因为半截词拼不出合法 tsquery。 */
 export async function suggest(q: string): Promise<SuggestRow> {
   const like = `%${q}%`;
 
@@ -222,28 +179,4 @@ export async function suggest(q: string): Promise<SuggestRow> {
     .limit(5);
 
   return { titles, tags: tagRows, users: userRows };
-}
-
-/**
- * 主题的搜索辅助信息：有没有被检索向量覆盖。
- *
- * 编辑标题或首楼之后要重算 tokens。生成列会自动跟着变，
- * 但前提是 title_tokens / body_tokens 被更新了——这一步在 thread repo 里做。
- */
-export async function refreshThreadTokens(
-  threadId: string,
-  titleTokens: string,
-  bodyTokens: string,
-): Promise<void> {
-  await db.update(threads).set({ titleTokens, bodyTokens }).where(eq(threads.id, threadId));
-}
-
-/** 首楼正文，用于编辑后重算 body_tokens。 */
-export async function findFirstPostBody(threadId: string): Promise<string | null> {
-  const rows = await db
-    .select({ bodyText: posts.bodyText })
-    .from(posts)
-    .where(and(eq(posts.threadId, threadId), eq(posts.floor, 1)))
-    .limit(1);
-  return rows[0]?.bodyText ?? null;
 }

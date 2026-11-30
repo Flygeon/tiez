@@ -1,20 +1,8 @@
 import { validationFailed } from "../../lib/errors.ts";
 
-/**
- * 站点设置的目录。**唯一来源**。
- *
- * 默认值、类型、取值范围、分组、界面标签全在这里。别的地方（前端、测试）都不许
- * 再写一份默认值 —— 一旦有两份，改了一份忘了另一份，症状是
- * 「后台显示 4，实际按另一个数在判」。
- *
- * 加一项设置要改三个地方：这里加定义、service 的 toResolved 加映射、
- * 以及真正消费它的业务代码。漏掉第三步不会报错，只是这项设置改了没反应。
- */
+/** 站点设置目录唯一来源：默认值、类型、范围、分组、标签全在这里，别处不再写一份。 */
 
-/**
- * secret 是「能读回明文、但不回显、加密落库」的文本。
- * 它与 string 的区别只在存储与回显：校验规则相同（长度、可空）。
- */
+/** secret 与 string 校验规则相同，区别只在加密落库、可读回明文但不回显。 */
 export type SettingType = "string" | "boolean" | "integer" | "enum" | "secret";
 
 export type SettingValue = string | boolean | number;
@@ -70,16 +58,12 @@ export interface SettingDefinition {
   public?: boolean;
   /** 附加的格式约束。url 走地址校验，navmenu 走站点导航菜单的 JSON 结构校验。 */
   format?: "url" | "navmenu" | "footer";
-  /**
-   * 改完必须重启后端才生效。
-   *
-   * 第三方登录就是这一类：@fastify/oauth2 的实例在启动时按凭据装配路由，
-   * Fastify 不允许 listen 之后再挂路由。后台保存这类项后会提示重启，
-   * 而不是让管理员对着「已保存」等一个永远不出现的按钮。
-   */
+  /** 改完必须重启才生效：@fastify/oauth2 在启动时装配路由，listen 后不能再挂。 */
   requiresRestart?: boolean;
   /** 只在服务端消费、不进后台通用设置表单的项（例如由专门编辑器维护的 JSON）。 */
   hidden?: boolean;
+  /** 只在另一项取到指定值时显示：邮件通道选 SMTP 就只露 SMTP 参数，选 Resend 就只露 Resend 参数。 */
+  visibleWhen?: { key: string; equals: string };
 }
 
 export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
@@ -222,6 +206,15 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     public: true,
     description: "显示为「© 年份 这里填的名字」。留空时用站点名称。",
   },
+  {
+    key: "site.railVisible",
+    label: "显示首页右侧栏",
+    type: "boolean",
+    default: true,
+    category: "appearance",
+    public: true,
+    description: "关闭后首页不再渲染右侧栏（社区状态、活跃成员、热门标签），主列表自动铺满宽度。",
+  },
 
   {
     key: "registration.mode",
@@ -262,14 +255,46 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     min: 0,
     max: 10,
   },
+
   {
-    key: "content.entryMinTrust",
-    label: "编辑条目所需信任等级",
+    key: "content.blockedWords",
+    label: "敏感词",
+    type: "string",
+    default: "",
+    category: "content",
+    maxLength: 4000,
+    allowEmpty: true,
+    description: "每行一个，不区分大小写。命中即拒绝发布。",
+  },
+  {
+    key: "content.newUserReviewWords",
+    label: "新成员待审词",
+    type: "string",
+    default: "",
+    category: "content",
+    maxLength: 4000,
+    allowEmpty: true,
+    description: "每行一个。信任等级 0 的成员发的回复命中后自动隐藏，等维护者在举报队列里放行。",
+  },
+  {
+    key: "content.newUserReplyIntervalSeconds",
+    label: "新成员回复间隔（秒）",
     type: "integer",
-    default: 3,
+    default: 30,
     category: "content",
     min: 0,
-    max: 4,
+    max: 3600,
+    description: "信任等级 0 的成员两次回复之间至少隔这么久，0 为不限。",
+  },
+  {
+    key: "content.duplicateWindowMinutes",
+    label: "重复内容拦截窗口（分钟）",
+    type: "integer",
+    default: 10,
+    category: "content",
+    min: 0,
+    max: 1440,
+    description: "同一人在窗口内发出与上一条完全相同的正文时拒绝，0 为不拦。",
   },
 
   {
@@ -338,37 +363,7 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     category: "currency",
     maxLength: 20,
     public: true,
-    description: "签到、打赏、自动加分都记这一种。必须是「货币」列表里存在的代号。",
-  },
-  {
-    key: "currency.earnOnThread",
-    label: "发主题奖励",
-    type: "integer",
-    default: 5,
-    category: "currency",
-    min: 0,
-    max: 10000,
-    description: "发一条新主题入账多少。填 0 表示不发。",
-  },
-  {
-    key: "currency.earnOnReply",
-    label: "发回复奖励",
-    type: "integer",
-    default: 2,
-    category: "currency",
-    min: 0,
-    max: 10000,
-    description: "发一条回复入账多少。填 0 表示不发。",
-  },
-  {
-    key: "currency.earnOnLike",
-    label: "被赞奖励",
-    type: "integer",
-    default: 1,
-    category: "currency",
-    min: 0,
-    max: 10000,
-    description: "楼层被点赞时给作者入账多少。同一个人的同一层只算一次。",
+    description: "签到、打赏、任务发放都记这一种。必须是「货币」列表里存在的代号。",
   },
   {
     key: "currency.earnDailyCap",
@@ -438,6 +433,16 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     public: true,
   },
   {
+    key: "shop.redeemApiKey",
+    label: "兑换接口密钥",
+    type: "secret",
+    default: "",
+    allowEmpty: true,
+    category: "currency",
+    description:
+      "外部兑换站调用 /api/redeem 时带在 X-Redeem-Key 头里。留空表示不允许外部核销兑换码。",
+  },
+  {
     key: "currency.timezoneOffset",
     label: "签到日界时区偏移（小时）",
     type: "integer",
@@ -456,7 +461,7 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     category: "mail",
     public: true,
     description:
-      "需要先有邮件通道（下面三项或环境变量 MAIL_URL）才生效。没有邮件通道时这一项不会打开，登录页也就不会出现找回入口。",
+      "需要先有可用的邮件通道（下面几项，或环境变量 MAIL_URL / RESEND_API_KEY）才生效。没有邮件通道时这一项不会打开，登录页也就不会出现找回入口。",
   },
   {
     key: "mail.emailVerificationRequired",
@@ -469,6 +474,17 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
       "打开后未验证邮箱的账号只能读：不能发主题、不能回复。同样需要先有邮件通道。",
   },
   {
+    key: "mail.provider",
+    label: "邮件通道",
+    type: "enum",
+    default: "smtp",
+    category: "mail",
+    options: ["smtp", "resend"],
+    optionLabels: { smtp: "SMTP", resend: "Resend" },
+    description:
+      "实际用哪条通道发信。两套凭据都能同时留着，切换只改这一项，不必清掉另一边的配置。",
+  },
+  {
     key: "mail.smtpUrl",
     label: "SMTP 连接串",
     type: "secret",
@@ -476,8 +492,21 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     category: "mail",
     allowEmpty: true,
     maxLength: 512,
+    visibleWhen: { key: "mail.provider", equals: "smtp" },
     description:
       "形如 smtp://user:pass@host:587，密码可以写成 URL 的一部分。加密后存库、保存后不再回显：留空表示不修改，要清空用「清除」。",
+  },
+  {
+    key: "mail.resendApiKey",
+    label: "Resend API Key",
+    type: "secret",
+    default: "",
+    category: "mail",
+    allowEmpty: true,
+    maxLength: 256,
+    visibleWhen: { key: "mail.provider", equals: "resend" },
+    description:
+      "在 Resend 后台 API Keys 页创建，形如 re_xxxxxxxx。加密后存库、保存后不再回显：留空表示不修改，要清空用「清除」。发件地址的域名必须先在 Resend 验证过。",
   },
   {
     key: "mail.from",
@@ -487,7 +516,8 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     category: "mail",
     allowEmpty: true,
     maxLength: 200,
-    description: "留空时用环境变量 MAIL_FROM。生产环境应填本站域名下的地址，否则容易进垃圾箱。",
+    description:
+      "形如 显示名 <no-reply@example.com>，地址的域名必须是当前通道能发的（Resend 要求先在后台验证）。留空时用环境变量 MAIL_FROM。",
   },
   {
     key: "mail.log",
@@ -674,13 +704,19 @@ export interface ResolvedSettings {
   footerScope: "all" | "home" | "off";
   /** 版权署名，留空时前端回落到站点名称。 */
   footerCopyright: string;
+  /** 首页是否渲染右侧栏。关掉后主列表铺满宽度。 */
+  railVisible: boolean;
   registrationMode: "open" | "invitation" | "closed";
   /** registration.mode === "open"。旧字段名保留，调用点不必都改。 */
   registrationEnabled: boolean;
   minPostLength: number;
   maxPostLength: number;
   maxTagsPerThread: number;
-  entryMinTrust: number;
+  /** 已按行拆好、去空白、转小写 */
+  blockedWords: string[];
+  newUserReviewWords: string[];
+  newUserReplyIntervalSeconds: number;
+  duplicateWindowMinutes: number;
   rateLimitEnabled: boolean;
   rateLimitWindowMs: number;
   rateLimitMax: number;
@@ -695,9 +731,6 @@ export interface ResolvedSettings {
   avatarFormats: string;
   currencyEnabled: boolean;
   currencyDefaultCode: string;
-  earnOnThread: number;
-  earnOnReply: number;
-  earnOnLike: number;
   earnDailyCap: number;
   checkInEnabled: boolean;
   checkInBase: number;
@@ -708,21 +741,15 @@ export interface ResolvedSettings {
   timezoneOffset: number;
   /** 审计日志保留天数，只影响后台清理时的默认截止时间。 */
   auditRetentionDays: number;
-  /**
-   * 下面两项是**生效值**，不是目录里的原值：没配 MAIL_URL 时它们恒为 false。
-   * 这样消费点不必各自记得「还要判一次邮件通道有没有配」——忘一次就是
-   * 一个点了没反应的「忘记密码」按钮。
-   */
+  /** 下面两项是生效值：没配 MAIL_URL 时恒为 false。 */
   passwordResetEnabled: boolean;
   emailVerificationRequired: boolean;
-  /**
-   * 下面这些是**解密后的明文**，只活在服务端内存里。
-   *
-   * 它们绝不会进 PublicConfig；后台表单读到的也是「已配置/未配置」的状态，
-   * 不是值本身。回退顺序是「库里的值 → 环境变量 → 代码默认值」，
-   * 这样升级前靠 env 跑起来的部署不用改配置也不会断。
-   */
+  /** 下面这些是解密后的明文，只活在服务端内存，绝不进 PublicConfig。 */
+  mailProvider: "smtp" | "resend";
   mailSmtpUrl: string;
+  mailResendApiKey: string;
+  /** 外部兑换站核销兑换码用的密钥；空 = 关闭外部核销 */
+  shopRedeemApiKey: string;
   mailFrom: string;
   mailLog: boolean;
   oauthGithubClientId: string;
@@ -736,13 +763,7 @@ export interface ResolvedSettings {
   webauthnOrigin: string;
 }
 
-/**
- * 把一个「本应是 JSON 文本」的设置值还原成 JSON 文本。
- *
- * site_settings.value 是 jsonb 列，驱动读出来的已经是解过一层的值：
- * 存进去的字符串 "[]" 会变成数组 []，再用 String() 得到 "[object Object]"。
- * 所以先看实际读到的形态 —— 是字符串就当作 JSON 文本，是对象就重新序列化。
- */
+/** jsonb 读回来已解一层，是字符串就当 JSON 文本，是对象就重新序列化。 */
 function toJsonString(value: SettingValue | undefined, fallback: string): string {
   if (typeof value === "string") return value;
   if (value === undefined || value === null) return fallback;
@@ -756,6 +777,13 @@ function toJsonString(value: SettingValue | undefined, fallback: string): string
 /** 页脚显示范围的三值归一化：认不出的值一律当作「全部页面」，别让页脚凭空消失。 */
 function footerScopeOf(value: SettingValue | undefined): ResolvedSettings["footerScope"] {
   return value === "home" || value === "off" ? value : "all";
+}
+
+function wordList(value: SettingValue | undefined): string[] {
+  return String(value ?? "")
+    .split("\n")
+    .map((word) => word.trim().toLowerCase())
+    .filter((word) => word.length > 0);
 }
 
 export function toResolved(raw: Record<string, SettingValue>): ResolvedSettings {
@@ -775,12 +803,17 @@ export function toResolved(raw: Record<string, SettingValue>): ResolvedSettings 
     footerSocial: toJsonString(raw["site.footerSocial"], "[]"),
     footerScope: footerScopeOf(raw["site.footerScope"]),
     footerCopyright: String(raw["site.footerCopyright"] ?? ""),
+    // 缺省 true：没存过这一项的历史站点仍然显示右栏，与加这个开关之前一致。
+    railVisible: raw["site.railVisible"] !== false,
     registrationMode,
     registrationEnabled: registrationMode === "open",
     minPostLength: Number(raw["content.minPostLength"]),
     maxPostLength: Number(raw["content.maxPostLength"]),
     maxTagsPerThread: Number(raw["content.maxTagsPerThread"]),
-    entryMinTrust: Number(raw["content.entryMinTrust"]),
+    blockedWords: wordList(raw["content.blockedWords"]),
+    newUserReviewWords: wordList(raw["content.newUserReviewWords"]),
+    newUserReplyIntervalSeconds: Number(raw["content.newUserReplyIntervalSeconds"] ?? 30),
+    duplicateWindowMinutes: Number(raw["content.duplicateWindowMinutes"] ?? 10),
     rateLimitEnabled: raw["rateLimit.enabled"] !== false,
     rateLimitWindowMs: Number(raw["rateLimit.windowMs"]),
     rateLimitMax: Number(raw["rateLimit.max"]),
@@ -791,9 +824,6 @@ export function toResolved(raw: Record<string, SettingValue>): ResolvedSettings 
     avatarFormats: String(raw["user.avatarFormats"] ?? "all"),
     currencyEnabled: raw["currency.enabled"] !== false,
     currencyDefaultCode: String(raw["currency.defaultCode"] ?? "points"),
-    earnOnThread: Number(raw["currency.earnOnThread"] ?? 5),
-    earnOnReply: Number(raw["currency.earnOnReply"] ?? 2),
-    earnOnLike: Number(raw["currency.earnOnLike"] ?? 1),
     earnDailyCap: Number(raw["currency.earnDailyCap"] ?? 0),
     checkInEnabled: raw["currency.checkInEnabled"] !== false,
     checkInBase: Number(raw["currency.checkInBase"] ?? 10),
@@ -806,9 +836,11 @@ export function toResolved(raw: Record<string, SettingValue>): ResolvedSettings 
     // 这里的原值是「意图」，生效值由 service 叠上「有没有邮件通道」再算一次。
     passwordResetEnabled: raw["mail.passwordResetEnabled"] !== false,
     emailVerificationRequired: raw["mail.emailVerificationRequired"] === true,
-    // 敏感项在这里已经是解密后的明文（service 先解密再调 toResolved）。
-    // 空串统一表示「未设置」，回退环境变量由 service 负责 —— 本函数保持纯粹。
+    // 敏感项传进来已是明文，空串统一表示未设置，回退环境变量由 service 负责。
+    mailProvider: raw["mail.provider"] === "resend" ? "resend" : "smtp",
     mailSmtpUrl: String(raw["mail.smtpUrl"] ?? ""),
+    mailResendApiKey: String(raw["mail.resendApiKey"] ?? ""),
+    shopRedeemApiKey: String(raw["shop.redeemApiKey"] ?? ""),
     mailFrom: String(raw["mail.from"] ?? ""),
     mailLog: raw["mail.log"] === true,
     oauthGithubClientId: String(raw["login.github.clientId"] ?? ""),
@@ -823,16 +855,7 @@ export function toResolved(raw: Record<string, SettingValue>): ResolvedSettings 
   };
 }
 
-/**
- * 把界面传来的任意值收成一个合法值。
- *
- * 各类型各有各的坑，所以不写成一句 as：
- *   - 表单里的数字是字符串 "4"，直接存进 jsonb 会变成 "4"（字符串）。
- *     之后 Number("4") 能算对，但 === 4 会假 —— 同一份设置于是有两种真值。
- *   - 布尔值同理，"false" 是 truthy，存进去会让开关永远开着。
- *   - 未知键直接拒绝，而不是安静地写进去：写进去的设置永远不会被读，
- *     用户会以为它生效了。
- */
+/** 把界面传来的值收成合法值：数字字符串与 "false" 都要转成真类型，未知键直接拒绝。 */
 export function coerceSettingValue(definition: SettingDefinition, raw: unknown): SettingValue {
   if (definition.type === "boolean") {
     if (typeof raw === "boolean") return raw;
@@ -912,12 +935,7 @@ export const FOOTER_MAX_LINKS = 12;
 /** 社交图标最多几个。 */
 export const FOOTER_MAX_SOCIAL = 6;
 
-/**
- * 页脚图标清单。
- *
- * 与前端 lib/footer.ts 的 FOOTER_ICONS 一一对应：前端只认这里的名字渲染图标，
- * 出现未知名字时前端会跳过该项，所以这里必须先把关，别让存进去的名字无人认领。
- */
+/** 页脚图标清单，与前端 lib/footer.ts 的 FOOTER_ICONS 一一对应，未知名字前端会跳过。 */
 export const FOOTER_ICON_NAMES = [
   "github",
   "twitter",
@@ -929,13 +947,7 @@ export const FOOTER_ICON_NAMES = [
   "telegram",
 ] as const;
 
-/**
- * 页脚分栏的 JSON 校验。
- *
- * 结构：[{ id?, title, links: [{ label, href }] }]。
- * 分栏与链接的数量上限在服务端拦 —— 页脚是全站每一页都有的位置，
- * 一栏塞五十个链接会把页面拉长到没人愿意往下滚。
- */
+/** 页脚分栏 JSON 校验，结构 [{ id?, title, links: [{ label, href }] }]。 */
 function validateFooterColumns(raw: string): void {
   const list = parseFooterJson(raw, "页脚分栏");
   if (list.length > FOOTER_MAX_COLUMNS) {
@@ -1041,28 +1053,12 @@ function parseFooterJson(raw: string, label: string): unknown[] {
   return parsed;
 }
 
-/**
- * 顶栏导航菜单的数量上限。
- *
- * 顶栏宽度是有限的：顶级项一多就得横向滚动，把搜索框挤走。所以上限必须
- * 在服务端落实 —— 前端禁用按钮只是提示，接口被直接调用时拦不住。
- */
+/** 顶栏导航菜单的数量上限，必须在服务端落实，前端禁用按钮拦不住直接调用。 */
 export const NAV_MENU_MAX_ITEMS = 8;
 /** 单个顶级项下最多能挂几个二级菜单。 */
 export const NAV_MENU_MAX_CHILDREN = 8;
 
-/**
- * 顶栏导航菜单的 JSON 结构校验。
- *
- * 存的是一段 JSON 字符串（设置本来就是字符串值），但它是结构化数据，
- * 不能只当文本存 —— 管理员在编辑器里手改或接口被直接调时，必须保证
- * 解析出来是「合法菜单」，否则前端解析失败会整段顶栏崩掉。
- *
- * 结构：数组，每项 { id, label, href?, children? }；href 与 children 至少其一；
- * children 也是同形状的数组。href 必须是站内路径（以 / 开头）或 http(s) 外链。
- * 层级固定两级、项数有上限：这两条是顶栏不被撑爆的硬约束，所以在这里拦，
- * 不留给消费方。
- */
+/** 导航菜单是结构化 JSON，固定两级且每项须有 href 或 children，服务端必须校验。 */
 function validateNavMenuJson(raw: string): void {
   if (raw.length === 0) return; // allowEmpty：空菜单 = 顶栏不渲染自定义项
   let parsed: unknown;
@@ -1117,8 +1113,7 @@ function validateNavMenuJson(raw: string): void {
             { field: "site.navMenu", message: "children 不是数组" },
           ]);
         }
-        // 空数组等于「没有下级」：编辑器会给每个二级项也序列化 children: []，
-        // 若按「字段存在」判层级，任何带子菜单的保存都会被误判成三级。
+        // 空数组等于「没有下级」：编辑器会给每个二级项也序列化 children: []。
         if (children.length > 0) {
           if (depth >= 1) {
             throw validationFailed("导航菜单只支持两级（" + at + "）", [
@@ -1139,12 +1134,7 @@ function validateNavMenuJson(raw: string): void {
   walk(parsed, "root", 0);
 }
 
-/**
- * 只放行 http/https 与站内绝对路径。
- *
- * 站内路径是为了「先上传再填 /uploads/xxx.png」这种用法；
- * javascript: 与 data: 一律拒绝 —— 这两个进了 <img src> 或 <a href> 都能执行。
- */
+/** 只放行 http/https 与站内绝对路径，javascript: 与 data: 一律拒绝。 */
 function isAllowedUrl(value: string): boolean {
   if (value.startsWith("/")) return !value.startsWith("//");
   return /^https?:\/\/[^\s]+$/i.test(value);

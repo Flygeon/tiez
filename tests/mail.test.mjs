@@ -1,19 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
-/**
- * 邮件通道（找回密码 + 邮箱验证）的集成测试。
- *
- * **为什么测试里要自己有收信箱**：站点没配 SMTP 时邮件只落进程内 outbox，
- * 而令牌只存在于那封信里 —— 不把信取出来，就没有第二条路拿到令牌。
- * 这也顺带保证「令牌不进日志、不进响应体」：测试是被迫去读信的。
- *
- * **为什么先设 MAIL_LOG 再动态 import**：ESM 的静态 import 会被提升到模块体之前执行，
- * 那时 env.ts 已经按「没有 MAIL_LOG」解析完了，配置读不回来。
- *
- * **为什么要盯着「未知邮箱也 202」**：找回密码是最经典的账号枚举口子 ——
- * 一旦对不存在的邮箱回 404，任何人都能批量试出哪些邮箱在这里注册过。
- */
+/** 邮件通道：测试自带收信箱才能拿到令牌；先设 MAIL_LOG 再动态 import；未知邮箱也回 202 防枚举。 */
 
 process.env.MAIL_LOG = "true";
 
@@ -68,12 +56,7 @@ async function read(handle, url) {
   });
 }
 
-/**
- * 匿名写请求。
- *
- * 找回密码 / 重设密码 / 验证邮箱都不在 CSRF 豁免名单之外——它们在名单里：
- * 这几条只对没有会话的人有意义，而 /api/csrf-token 要登录才发。
- */
+/** 匿名写请求：找回/重设密码在 CSRF 豁免名单内，只对无会话的人有意义。 */
 async function anonWrite(url, payload) {
   return app.inject({ method: "POST", url, payload });
 }
@@ -122,6 +105,14 @@ function tokenFrom(mail, route) {
   return match[1];
 }
 
+/** 从邮件正文里取出 6 位验证码：正文里那一行只有码本身。 */
+function codeFrom(mail) {
+  assert.ok(mail, "应该发出了一封信");
+  const match = /^\s*(\d{6})\s*$/m.exec(mail.text);
+  assert.ok(match, "邮件正文里找不到 6 位验证码：" + mail.text);
+  return match[1];
+}
+
 async function me(handle) {
   const res = await read(handle, "/api/auth/me");
   assert.equal(res.statusCode, 200, res.body);
@@ -130,12 +121,7 @@ async function me(handle) {
   return user;
 }
 
-/**
- * 清场。
- *
- * 令牌表要显式删：它 cascade 到 users，但我们做的是软删除，行会一直留着。
- * 邮件设置也按回默认值 —— 它们是全站状态，漏回去会让别的文件的预期失真。
- */
+/** 清场：令牌表要显式删（软删用户不会带走），邮件设置按回默认值以免影响别的文件。 */
 async function cleanup() {
   const uid = "(select id from users where handle like 'ml\\_%')";
   await db.execute(sql.raw("delete from auth_tokens where user_id in " + uid));
@@ -216,7 +202,7 @@ describe("邮箱验证", () => {
     assert.ok(jar.tiez_session, "注册要顺手把会话建起来");
   });
 
-  test("开启验证要求后：新账号能读不能写，点完链接立刻恢复", async () => {
+  test("开启验证要求后：新账号能读不能写，填对验证码立刻恢复", async () => {
     await setSettingsOk({ "mail.emailVerificationRequired": true });
 
     const res = await register("ml_pending");
@@ -231,26 +217,30 @@ describe("邮箱验证", () => {
     const mail = mailTo("ml_pending@test.invalid");
     assert.ok(mail, "开启验证后注册必须发信");
     assert.match(mail.subject, /验证/);
-    assert.match(mail.text, /24 小时/, "信里要说清链接多久失效");
-    const token = tokenFrom(mail, "/verify-email");
+    assert.match(mail.text, /10 分钟/, "信里要说清码多久失效");
+    const code = codeFrom(mail);
 
-    // 点链接的人可能没登录（换了设备、换了浏览器），所以这条端点匿名可用。
-    const verified = await anonWrite("/api/auth/email/verify", { token });
-    assert.equal(verified.statusCode, 200, verified.body);
-    assert.equal(JSON.parse(verified.body).verified, true);
-
+    // 验证码要登录态提交（验的是「我的邮箱」），所以先备好会话与 CSRF 令牌。
     const jar = jarFrom(res);
     jars.set("ml_pending", jar);
     const tokenRes = await app.inject({ method: "GET", url: "/api/csrf-token", cookies: jar });
     for (const cookie of tokenRes.cookies) jar[cookie.name] = cookie.value;
     csrfTokens.set("ml_pending", JSON.parse(tokenRes.body).token);
 
+    const wrongCode = code === "000000" ? "111111" : "000000";
+    const wrong = await write("ml_pending", "POST", "/api/auth/email/verify", { code: wrongCode });
+    assert.equal(wrong.statusCode, 422, "填错的验证码不该通过");
+
+    const verified = await write("ml_pending", "POST", "/api/auth/email/verify", { code });
+    assert.equal(verified.statusCode, 200, verified.body);
+    assert.equal(JSON.parse(verified.body).verified, true);
+
     const after = await me("ml_pending");
     assert.equal(after.emailVerified, true);
     assert.ok(after.capabilities.includes("write"), "验证完必须立刻能写");
 
-    const again = await anonWrite("/api/auth/email/verify", { token });
-    assert.equal(again.statusCode, 422, "同一个链接不能用第二次");
+    const again = await write("ml_pending", "POST", "/api/auth/email/verify", { code });
+    assert.equal(again.statusCode, 422, "同一个码不能用第二次");
 
     // 后面两条 resend 用例分别要「已验证」和「未开启验证」两种前提，先把开关按回去。
     await setSettingsOk({ "mail.emailVerificationRequired": false });

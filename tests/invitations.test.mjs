@@ -6,24 +6,7 @@ import { users } from "../apps/api/src/db/schema.ts";
 import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { buildServer } from "../apps/api/src/server.ts";
 
-/**
- * 邀请码的集成测试。
- *
- * **为什么要它**：邀请码是三件事拼在一起的 —— 「谁能发」（后台权限）、
- * 「发了能不能用」（状态机：active / revoked / expired / used_up）、
- * 「用错了要不要退名额」（注册失败时不能白吃一次）。
- * 这三处任何一处判错都不会抛异常：码发不出去管理员只会以为是自己点错了，
- * 名额被白吃则要等到第 N 个人注册失败才被发现。
- *
- * **为什么注册请求不走 write()**：/api/auth/register 在 CSRF 豁免名单里
- * （未登录的人没有会话，也就没有 token 可带），它是一条匿名入口。
- *
- * **为什么每个用例结束都把 registration.mode 改回 open**：
- * 注册模式是全站状态，忘了改回去，后面所有测试文件的注册都会被挡在门外。
- *
- * **为什么注册请求总数要卡住**：POST /api/auth/register 有 10 次/分钟/IP 的限速，
- * 而 app.inject 的 IP 全是同一个。本文件一共只发 8 次注册请求。
- */
+/** 邀请码：发码权限、状态机与失败退名额；注册是匿名入口，全文件限 8 次请求避开限速。 */
 
 const PASSWORD = "test-password-12345";
 
@@ -76,10 +59,7 @@ async function setSettingsOk(values) {
   return JSON.parse(res.body);
 }
 
-/**
- * 注册。它就是一条匿名请求：不带 cookie、不带 CSRF token。
- * inviteCode 不传表示「这个人根本没填码」，传空串表示「填了但是空的」。
- */
+/** 注册是匿名请求，不带 cookie 与 CSRF token；inviteCode 不传=没填，空串=填了但空。 */
 async function register(handle, inviteCode) {
   return app.inject({
     method: "POST",
@@ -101,12 +81,7 @@ async function createCode(options) {
   return JSON.parse(res.body).invitation;
 }
 
-/**
- * 造一张「已经过期」的码。
- *
- * 走插库而不是接口：expiresInDays 的下限是 1 天，接口造不出过去的时间。
- * 两个用例都要用它，所以 on conflict 保证幂等。
- */
+/** 插库造过期码：接口 expiresInDays 下限 1 天造不出过去时间；on conflict 保证幂等。 */
 async function insertExpiredCode() {
   await db.execute(sql`
     insert into invitation_codes (code, note, created_by, max_uses, expires_at)
@@ -122,14 +97,7 @@ async function codeRow(code) {
   return JSON.parse(res.body).invitations.find((item) => item.code === code);
 }
 
-/**
- * 清场。
- *
- * 顺序有依据：先清引用 users 与 invitation_codes 的两张关系表，
- * 再清码本身（created_by 是 set null，不显式删就会留一堆孤儿码），
- * 最后软删除账号并腾出 handle / email 两个唯一键。
- * 注册流程建出来的号（i_join*）与固定账号同一个前缀，一并收走。
- */
+/** 清场：先清关系表，再清码（created_by 是 set null，不删会留孤儿码），最后软删账号。 */
 async function cleanup() {
   const uid = "(select id from users where handle like 'i\\_%')";
   await db.execute(sql.raw(

@@ -1,19 +1,7 @@
 import * as React from "react";
 import { cn } from "../../lib/utils";
 
-/**
- * Mention — an inline reference to a person inside running text.
- *
- * The whole point is that it stays inline: mentions live inside a paragraph,
- * inherit the line height of that paragraph, and must not disturb the baseline.
- * A Badge or a Link would each bring their own line box, so this is its own
- * element with `inline-flex` collapsed to `inline` behaviour through
- * vertical-align.
- *
- * `resolved` distinguishes "this handle exists" from "this account was
- * deleted"; the styling difference is deliberately small — an unresolved
- * mention is still readable text, not an error state.
- */
+/** 必须留在行内、继承段落行高且不扰基线；resolved=false 表示账号已删，样式差异刻意很小 */
 
 export interface MentionProps
   extends Omit<React.AnchorHTMLAttributes<HTMLAnchorElement>, "href"> {
@@ -66,13 +54,7 @@ export interface MentionSuggestionListProps
   activeIndex?: number;
 }
 
-/**
- * MentionSuggestionList — the presentational part of @-autocomplete.
- *
- * Keyboard handling and the anchor belong to the composer; this component only
- * owns the row geometry and the active/hover treatment, so an implementation
- * using Popover and one using a custom floating layer stay visually identical.
- */
+/** @ 补全的纯展示层：行几何与 active/hover 在此，键盘与锚点归输入框 */
 export const MentionSuggestionList = React.forwardRef<
   HTMLUListElement,
   MentionSuggestionListProps
@@ -116,9 +98,7 @@ export const MentionSuggestionItem = React.forwardRef<
   HTMLLIElement,
   MentionSuggestionItemProps
 >(({ className, name, handle, meta, icon, active = false, onSelect, ...props }, ref) => {
-  // The keyboard highlight is the selected option in the listbox pattern:
-  // the list passes `active`, and the item mirrors it into aria-selected so a
-  // screen reader announces "selected" while arrowing.
+  // 键盘高亮即 listbox 的选中项：列表传 active，条目映射到 aria-selected 供读屏播报
   return (
     <li
       ref={ref}

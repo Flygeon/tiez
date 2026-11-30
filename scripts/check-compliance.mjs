@@ -1,36 +1,14 @@
 #!/usr/bin/env node
-/**
- * =============================================================================
- * 设计系统遵守检测器（Flygeon Design System / FDS）
- * -----------------------------------------------------------------------------
- * 用途：检查应用层源码是否遵守设计系统约束，由「npm run check」调用。
- *
- * 设计要点：
- *   1. 先做词法预处理：把注释替换成空格（保留换行，行号不漂移），同时记录
- *      「哪些字符属于代码区」（code mask）。字符串既不是注释，也不算代码区。
- *   2. 所有规则都在「剥离注释后的文本」上运行，因此注释里写的违规样例不会被
- *      误报；行/列号仍与原始文件一致；打印源码行时使用原始文本。
- *   3. 规则互不吞并：一个文件可以同时命中多条规则；同一位置同一规则只报一次。
- *   4. 零第三方依赖：只用 node: 内置模块，Node >= 20，ESM。
- *
- * 退出码：0 通过（或无可扫描文件）/ 1 发现违规 / 2 参数错误
- * =============================================================================
- */
+/** 设计系统遵守检测器：检查应用层源码是否遵守 FDS 约束，退出码 0 通过 / 1 违规 / 2 参数错误。 */
 
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 
-/* =============================================================================
- * 第 1 节  扫描配置
- * ========================================================================== */
+/* 第 1 节 扫描配置 */
 
-/**
- * 默认扫描根：只扫前端应用。DS-* 是 UI 层规则，服务端（apps/api）不渲染任何东西，
- * 套用这些规则只会产生噪声，而噪声会让人开始想要豁免——那正是规则被绕过的开端。
- * 每个根都是一个独立的应用，DS-WIRING 按应用分别判定（见 checkStyleWiring）。
- */
+/** 默认扫描根只含前端应用，服务端不渲染，套用 DS-* 规则只会产生噪声。 */
 export const DEFAULT_ROOTS = ["apps/web", "apps/preview", "src"];
 
 /** 按脚本规则检查的后缀。 */
@@ -56,11 +34,7 @@ const SKIP_DIRS = new Set([
   ".output",
 ]);
 
-/**
- * 跳过的文件：这些是构建/工具配置与生成产物，不属于「应用源码」，
- * 它们合法地依赖 vite / tailwindcss 等构建期包。
- * 注意：这不是代码里的「忽略注释」，而是扫描范围的划定，无法被源码关掉。
- */
+/* 跳过构建/工具配置与生成产物，它们合法依赖 vite、tailwindcss 等构建期包。 */
 const SKIP_FILE_PATTERNS = [
   /^(?:vite|vitest|tailwind|postcss|next|nuxt|eslint|playwright|prettier|commitlint|stylelint)\.config\.[cm]?[jt]s$/,
   /^tsconfig(?:\.[\w.-]+)?\.json$/,
@@ -73,23 +47,14 @@ const MAX_SOURCE_LINE = 160;
 /** 无可扫描文件时的提示语（契约的一部分，测试会断言）。 */
 const NO_SOURCE_MESSAGE = "未发现可扫描的应用源码";
 
-/* =============================================================================
- * 第 2 节  词法预处理：剥离注释 + 标记代码区
- * -----------------------------------------------------------------------------
- * 输出与输入等长：注释字符被替换成空格（换行保留），因此任何下标都能直接映射
- * 回原始文件的行/列。code[i] === 1 表示第 i 个字符属于「可执行代码」，
- * 0 表示属于注释或字符串。
- * ========================================================================== */
+/* 第 2 节 词法预处理：注释替换成空格、标记代码区，输出与输入等长。 */
 
 const BACKTICK = String.fromCharCode(96);
 const DQUOTE = String.fromCharCode(34);
 const SQUOTE = String.fromCharCode(39);
 const WORD_CHAR_RE = /[A-Za-z0-9_$]/;
 
-/**
- * @param {string} source 原始源码
- * @returns {{ text: string, code: Uint8Array }} 剥离注释后的文本 + 代码区掩码
- */
+/** 把注释替换为空格并标记代码区，返回等长文本与 code 掩码。 */
 export function tokenize(source) {
   const length = source.length;
   const out = new Array(length);
@@ -234,21 +199,7 @@ export function positionOf(lineStarts, index) {
   return { line: low + 1, column: index - lineStarts[low] + 1 };
 }
 
-/* =============================================================================
- * 第 3 节  规则表
- * -----------------------------------------------------------------------------
- *   DS-IMPORT     依赖白名单            detectImport
- *   DS-DEEP       禁止深层导入          detectDeepImport
- *   DS-COMPONENT  禁止原生控件          detectNativeTag
- *   DS-COLOR      禁止裸色值            detectColor
- *   DS-PALETTE    禁止默认调色板        detectPalette
- *   DS-ARBITRARY  禁止任意值            detectArbitrary
- *   DS-SPACING    间距刻度              detectSpacing
- *   DS-TYPE       字号/字重/圆角/阴影   detectType
- *   DS-INLINE     禁止内联外观属性      detectInlineStyle
- *   DS-CSS        应用层 CSS 约束       detectCss
- *   DS-WIRING     样式接入（项目级）    checkStyleWiring
- * ========================================================================== */
+/* 第 3 节 规则表：DS-* 规则 ID 与检测函数见下方 RULES。 */
 
 /** 遍历所有正则匹配（自动重置 lastIndex，零长度匹配也不会死循环）。 */
 function eachMatch(re, text, visit) {
@@ -293,16 +244,7 @@ export function collectModuleSpecifiers(text) {
   return specs.sort((a, b) => a.index - b.index);
 }
 
-/**
- * 运行时依赖白名单（准则十的「两级白名单」）。
- *
- * UI 依赖那一级是封闭的：`@flygeon/design-system` 与 `lucide-react`，由 DESIGN_SYSTEM 常量
- * 与下面的 UI_PACKAGES 单独判定，永远不会出现在这张表里——表里加任何一条 UI 库都算违规。
- *
- * `react` / `react-dom` 留在表里不是遗漏：前端是 Preact，`preact/compat` 把这两个说明符
- * 别名到 Preact 上，应用代码里写 `import { useState } from "react"` 是主流 Preact 写法，
- * 检测器放行的是这个说明符，不是引入了第二个框架。
- */
+/** 运行时依赖白名单；react/react-dom 是 preact/compat 别名，UI 包不在此表。 */
 const WHITELISTED_PACKAGES = [
   "react",
   "react-dom",
@@ -310,11 +252,10 @@ const WHITELISTED_PACKAGES = [
   "preact-iso",
   "@tanstack/preact-query",
   "zod",
-  // 通行密钥要在浏览器里调 WebAuthn：编码/解码 ArrayBuffer、拼 PublicKeyCredential
-  // 的 JSON 形态都得跟服务端严格对齐。这段协议细节手写一次就是几十行极易写错的
-  // 位运算，交给 @simplewebauthn/browser（与服务端同一作者、同版本配套）。
-  // 它不产出任何 UI，也不带样式，所以不属于准则十那张封闭的 UI 依赖表。
+  // WebAuthn 协议编解码，不产出 UI；与服务端同大版本升级。
   "@simplewebauthn/browser",
+  // 本仓库 packages/shared：前后端共用的接口类型，只有 type、不产出 UI 与运行时代码。
+  "@tiez/shared",
 ];
 
 /** UI 依赖（封闭，永不扩表）：只可能由设计系统提供。 */
@@ -526,10 +467,7 @@ function detectPalette(ctx) {
 
 /* ------------------------------ DS-ARBITRARY ------------------------------ */
 
-/**
- * 任意「变体」前缀（data-[state=open] 之类）不是任意值，放行；
- * 其余 前缀-[内容] 一律视为任意值。
- */
+/** data-/aria- 等变体前缀放行，其余 前缀-[内容] 一律视为任意值。 */
 const ARBITRARY_VARIANT_PREFIXES = new Set([
   "data",
   "aria",
@@ -807,9 +745,7 @@ export const RULES = [
 
 export const RULE_IDS = RULES.map((rule) => rule.id);
 
-/* =============================================================================
- * 第 4 节  文件遍历
- * ========================================================================== */
+/* 第 4 节 文件遍历 */
 
 function isScannableFile(absPath) {
   const base = path.basename(absPath);
@@ -874,9 +810,7 @@ export function collectScannableFiles(roots) {
   return files.sort();
 }
 
-/* =============================================================================
- * 第 5 节  单文件扫描与项目级检查
- * ========================================================================== */
+/* 第 5 节 单文件扫描与项目级检查 */
 
 function toRelative(absPath) {
   const rel = path.relative(process.cwd(), absPath);
@@ -924,12 +858,7 @@ export function scanFiles(files) {
   return results;
 }
 
-/**
- * 取文件所属应用的键。`apps/web/...` → `apps/web`，`apps/preview/...` → `apps/preview`，
- * 其余（根 src/、自定义 --roots 目录）→ 空串，整体算作一个应用。
- *
- * 为什么要分：多个应用合在一起判，其中一个引了 styles.css 就会让另一个蒙混通过。
- */
+/** 取应用键：apps/<名> 取前缀，其余归空串，防止一个应用接入样式掩盖另一个。 */
 function appKeyOf(relPath) {
   const match = /^(apps\/[^/]+)\//.exec(relPath);
   return match ? match[1] : "";
@@ -1032,9 +961,7 @@ function renderRuleCounts(violations) {
   return parts.join("，");
 }
 
-/* =============================================================================
- * 第 6 节  报告与 CLI
- * ========================================================================== */
+/* 第 6 节 报告与 CLI */
 
 const USAGE = [
   "设计系统遵守检测器（Flygeon Design System）",

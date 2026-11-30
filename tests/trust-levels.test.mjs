@@ -8,13 +8,7 @@ import { createSession } from "../apps/api/src/lib/session.ts";
 import { evaluateTrustRules } from "../apps/api/src/modules/user/trust.ts";
 import { sql } from "drizzle-orm";
 
-/**
- * 信任等级。
- *
- * 门槛写在数据库里（trust_rules），判定是纯函数 evaluateTrustRules。
- * 这里三层都测：判定本身、落库的门槛、以及「什么时候触发重算」有没有接上 ——
- * 判定再正确，没人调用它，等级就永远是 0。
- */
+/** 信任等级：判定纯函数、库里的门槛、以及重算触发是否接上，三层都测。 */
 
 const PASSWORD = "test-password-12345";
 const PREFIX = "lv_";
@@ -42,12 +36,7 @@ function cookieHeader(handle) {
   return jars.get(handle) ?? "";
 }
 
-/**
- * 直接建会话，不走登录接口。
- *
- * 登录有 5 次/分钟的限流，而这里要开六个账号的会话 —— 走登录会把自己推到 429。
- * 会话本来就是可以独立创建的（注册与登录都只是它的两个入口）。
- */
+/** 直接建会话避开登录 5 次/分钟限流，本文件要开六个账号。 */
 async function open(handle) {
   const session = await createSession(ids.get(handle), { userAgent: "trust-test", ipAddress: "127.0.0.1" });
   const csrf = await app.inject({
@@ -55,8 +44,7 @@ async function open(handle) {
     url: "/api/csrf-token",
     headers: { cookie: `tiez_session=${session.id}` },
   });
-  // csrf 响应还会下发一个 secret cookie（名字由实现决定），这里原样带上，
-  // 不假设它叫 tiez_csrf。
+  // csrf 响应还下发 secret cookie，名字由实现决定，这里原样带上、不假设叫 tiez_csrf。
   const jar = new Map([["tiez_session", session.id]]);
   for (const [name, value] of readCookies(csrf)) jar.set(name, value);
   const cookie = [...jar].map(([name, value]) => `${name}=${value}`).join("; ");
@@ -254,8 +242,7 @@ describe("信任等级", () => {
   test("满 100 帖、60 赞、30 天时升到 3 级并成为 veteran", async () => {
     const created = await createThread("lv_bulk", "第三档的门槛");
 
-    // 直接造数据：走接口发满 100 帖要跑 100 次请求，而这里要验的是「重算接上了没有」，
-    // 不是「发帖接口能不能用」。
+    // 直接造数据：验的是重算是否接上，不是发帖接口。
     await db.execute(sql`
       insert into posts (thread_id, author_id, floor, body_md, body_html, body_text, state)
       select ${created.threadId}, ${ids.get("lv_bulk")}, g, ${"x"}, ${"<p>x</p>"}, ${"x"}, ${"visible"}

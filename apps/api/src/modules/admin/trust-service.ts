@@ -7,21 +7,16 @@ import { writeAudit } from "../moderation/repo.ts";
 import {
   loadTrustRules,
   parseGroups,
+  parseLimits,
   TRUST_CONDITION_LABELS,
   type TrustCondition,
   type TrustConditionType,
+  type TrustLevelLimits,
   type TrustRule,
 } from "../user/trust.ts";
 import { assertAdminPrivilege } from "./privileges.ts";
 
-/**
- * 信任等级规则的后台管理。
- *
- * 权限用 admin:users：等级决定「能做什么」，和头衔、成员管理是同一类事。
- *
- * 这里不做「保存前试算每个人会掉到几级」——等级只升不降，
- * 调高门槛不会影响已经到过的人，所以试算除了吓人没有实际用途。
- */
+/** 信任等级规则的后台管理，权限用 admin:users；等级只升不降，保存前不做掉级试算。 */
 
 const MAX_LEVEL = 100;
 const MAX_GROUPS = 8;
@@ -51,12 +46,7 @@ function metaOf(type: TrustConditionType): ConditionMeta {
   return TRUST_CONDITION_META.find((item) => item.type === type) ?? TRUST_CONDITION_META[0]!;
 }
 
-/**
- * 校验并规整一份规则。
- *
- * 拒绝空组而不是把它当成「永远成立」：空组永远成立的话，
- * 后台删掉最后一条条件就会让这个等级对全站开放 —— 一个手滑改掉全站权限。
- */
+/** 校验并规整规则：空组一律拒绝，空组若当永远成立会让整个等级对全站开放。 */
 function normalizeGroups(level: number, groups: TrustRule["groups"]): TrustRule["groups"] {
   if (groups.length === 0) throw validationFailed(`第 ${level} 级至少要有一个条件组`);
   if (groups.length > MAX_GROUPS) throw validationFailed(`第 ${level} 级最多 ${MAX_GROUPS} 个条件组`);
@@ -92,6 +82,9 @@ export interface TrustAdminPayload {
   rules: Array<{
     level: number;
     name: string;
+    description: string;
+    minPoints: number;
+    limits: TrustLevelLimits;
     groups: TrustRule["groups"];
     /** 有多少人已经到达这一级，改门槛前先看影响面。 */
     reached: number;
@@ -103,7 +96,6 @@ export async function listTrustRules(actor: SessionUser): Promise<TrustAdminPayl
   const rules = await loadTrustRules();
 
   // 到达人数看 users.trust_level：它是单调写回的结果，正好等于「已经到过」。
-  // 逐个等级去套规则现算会得出「现在够格的人」，那和实际展示的等级不一致。
   const counts = await db
     .select({ level: users.trustLevel, total: sql<number>`count(*)::int` })
     .from(users)
@@ -115,24 +107,29 @@ export async function listTrustRules(actor: SessionUser): Promise<TrustAdminPayl
     rules: rules.map((rule) => {
       let reached = 0;
       for (const row of counts) if (Number(row.level) >= rule.level) reached += Number(row.total);
-      return { level: rule.level, name: rule.name, groups: rule.groups, reached };
+      return {
+        level: rule.level,
+        name: rule.name,
+        description: rule.description,
+        minPoints: rule.minPoints,
+        limits: rule.limits,
+        groups: rule.groups,
+        reached,
+      };
     }),
   };
 }
 
-/**
- * 审计里的 target_id 占位。
- *
- * audit_logs.target_id 是 uuid 类型，而信任等级的主键是整数序号，
- * 直接塞 "3" 会让 writeAudit 抛 invalid input syntax for type uuid。
- * 所以 target_id 用一个固定的 kind 值，等级本身记在 before/after 的 JSON 里。
- */
+/** audit_logs.target_id 是 uuid 而等级是整数，故用固定占位，等级记在 before/after 的 JSON 里。 */
 export const TRUST_RULE_AUDIT_TARGET = "00000000-0000-4000-8000-000000000000";
 
 export interface TrustRuleWriteInput {
   level: number;
   name: string;
-  groups: TrustRule["groups"];
+  description?: string;
+  minPoints?: number;
+  limits?: Partial<TrustLevelLimits>;
+  groups?: TrustRule["groups"];
 }
 
 /** 新增一个等级。等级序号必须没被占用，插入到中间也不会重排别人的等级。 */
@@ -145,31 +142,38 @@ export async function createTrustRule(
   assertLevel(input.level);
   const name = input.name.trim();
   if (name.length === 0) throw validationFailed("等级名称不能为空");
-  const groups = normalizeGroups(input.level, input.groups);
+  const groups = input.groups && input.groups.length > 0 ? normalizeGroups(input.level, input.groups) : [];
+  const minPoints = Math.max(0, Math.floor(input.minPoints ?? 0));
+  const description = (input.description ?? "").trim();
+  const limits = parseLimits(input.limits, input.level);
 
   const existing = await db.select().from(trustRules).where(eq(trustRules.level, input.level)).limit(1);
   if (existing.length > 0) throw conflict(`第 ${input.level} 级已经存在了`);
 
-  await db.insert(trustRules).values({ level: input.level, name, groups });
+  await db.insert(trustRules).values({ level: input.level, name, description, minPoints, limits, groups });
   await writeAudit({
     actorId: actor.id,
     action: "trust_rule.create",
-    // 审计表的 target_id 是 uuid 列，等级序号（整数）塞不进去 —— 用固定的 kind 值，
-    // 具体等级写在 before/after 的 JSON 里（查审计时看 after->>'level'）。
     targetType: "trust_rule",
     targetId: TRUST_RULE_AUDIT_TARGET,
     before: null,
-    after: { level: input.level, name, groups },
+    after: { level: input.level, name, description, minPoints, limits },
     ip,
   });
-  return { level: input.level, name, groups };
+  return { level: input.level, name, description, minPoints, limits, groups };
 }
 
 /** 改一个等级。等级序号不可改：它同时是别人条件里的引用目标。 */
 export async function updateTrustRule(
   actor: SessionUser,
   level: number,
-  input: { name?: string; groups?: TrustRule["groups"] },
+  input: {
+    name?: string;
+    description?: string;
+    minPoints?: number;
+    limits?: Partial<TrustLevelLimits>;
+    groups?: TrustRule["groups"];
+  },
   ip: string | null,
 ): Promise<TrustRuleWriteInput> {
   await assertAdminPrivilege(actor, "admin:users");
@@ -179,11 +183,23 @@ export async function updateTrustRule(
 
   const name = input.name === undefined ? before.name : input.name.trim();
   if (name.length === 0) throw validationFailed("等级名称不能为空");
-  const groups = input.groups === undefined ? parseGroups(before.groups) : normalizeGroups(level, input.groups);
+  const description = input.description === undefined ? before.description : input.description.trim();
+  const minPoints =
+    input.minPoints === undefined ? before.minPoints : Math.max(0, Math.floor(input.minPoints));
+  const limits =
+    input.limits === undefined
+      ? parseLimits(before.limits, level)
+      : parseLimits({ ...(typeof before.limits === "object" && before.limits ? before.limits : {}), ...input.limits }, level);
+  const groups =
+    input.groups === undefined
+      ? parseGroups(before.groups)
+      : input.groups.length > 0
+        ? normalizeGroups(level, input.groups)
+        : [];
 
   await db
     .update(trustRules)
-    .set({ name, groups, updatedAt: new Date() })
+    .set({ name, description, minPoints, limits, groups, updatedAt: new Date() })
     .where(eq(trustRules.level, level));
 
   await writeAudit({
@@ -191,20 +207,14 @@ export async function updateTrustRule(
     action: "trust_rule.update",
     targetType: "trust_rule",
     targetId: TRUST_RULE_AUDIT_TARGET,
-    before: { name: before.name, groups: parseGroups(before.groups) },
-    after: { name, groups },
+    before: { name: before.name, minPoints: before.minPoints },
+    after: { name, minPoints, limits },
     ip,
   });
-  return { level, name, groups };
+  return { level, name, description, minPoints, limits, groups };
 }
 
-/**
- * 删一个等级。
- *
- * 允许删：门槛没了就是「这一级不再作为目标」，已经有这个等级的人保持原样（只升不降），
- * 别的等级条件里如果引用了它，会变成永远不成立 —— 那种配置要管理员自己改回来。
- * 但至少要留一个等级，否则全站只剩 0 级，规则引擎失去意义。
- */
+/** 删等级允许已有该等级的人保持原样，但至少要留一个等级。 */
 export async function deleteTrustRule(actor: SessionUser, level: number, ip: string | null): Promise<{ level: number }> {
   await assertAdminPrivilege(actor, "admin:users");
   const rows = await db.select().from(trustRules).where(eq(trustRules.level, level)).limit(1);

@@ -1,15 +1,26 @@
 import { and, asc, desc, eq, inArray, lt, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "../../db/client.ts";
-import { boards, posts, tags, threadTags, threads, users } from "../../db/schema.ts";
+import {
+  boards,
+  follows,
+  posts,
+  tags,
+  threadReads,
+  threadTags,
+  threads,
+  userBlocks,
+  users,
+} from "../../db/schema.ts";
 
 export interface ThreadListRow {
   id: string;
+  number: number;
   title: string;
   /** 主题状态。前端要据此显示「已锁定」并决定维护者菜单里的文案。 */
   status: "open" | "locked" | "archived";
   /** 主题类型。前端据此显示类型徽标、决定「采纳答案」是否出现。 */
-  kind: "discussion" | "question" | "announcement" | "poll";
+  kind: "discussion" | "question" | "announcement" | "poll" | "lottery";
   isPinned: boolean;
   isFeatured: boolean;
   isSolved: boolean;
@@ -24,15 +35,17 @@ export interface ThreadListRow {
   authorHandle: string;
   authorDisplayName: string;
   authorAvatarUrl: string | null;
-  authorTitle: string | null;
+  /** 已分配的最大楼层号（post_seq），与 readFloor 比较得出是否有新回复 */
+  maxFloor: number;
+  /** 积分高亮卡生效中 */
+  highlighted: boolean;
+  /** 当前登录者读到的楼层；未登录或没读过为 null */
+  readFloor: number | null;
 }
 
 export type ThreadSort = "recent" | "newest" | "most_replied";
 
-/**
- * 排序定义集中在这里。每个排序都有自己的断点字段，
- * 游标必须带上「用的是哪个排序」——否则用户切换排序后旧游标会从错误位置继续。
- */
+/** 排序定义：每个排序有各自断点字段，游标须记录排序键以免切换后错位。 */
 const SORT_SPECS = {
   recent: { column: threads.lastPostedAt, direction: "desc" as const },
   newest: { column: threads.createdAt, direction: "desc" as const },
@@ -42,35 +55,124 @@ const SORT_SPECS = {
 
 export interface ThreadQuery {
   boardSlug?: string;
+  /** 标签 slug。给了就只留挂了该标签的主题。 */
+  tagSlug?: string;
   sort: ThreadSort;
   featuredOnly?: boolean;
   solvedOnly?: boolean;
+  /** 给了就只留这个用户关注的人发的主题（首页「关注」筛选）。 */
+  followedBy?: string;
+  /** 当前登录者：用来带出阅读进度，并隐藏其屏蔽的人发的主题 */
+  viewerId?: string;
   /** 游标断点。undefined 表示第一页。 */
   after?: { key: string; id: string };
   limit: number;
 }
 
-/**
- * 列出主题。
- *
- * 分页用「排序键 + id」的复合断点：
- *   where (sort_key, id) < (cursor_key, cursor_id)
- * 拆成 SQL 是 sort_key < cursor_key OR (sort_key = cursor_key AND id < cursor_id)。
- * 只用 sort_key 会漏掉同一时间戳的记录——种子数据里就有同秒创建的楼层。
- */
+/** 列表行公共的三列：最大楼层、高亮、阅读进度（标量子查询走 thread_reads 主键） */
+function listExtras(viewerId: string | undefined) {
+  return {
+    maxFloor: threads.postSeq,
+    highlighted: sql<boolean>`coalesce(${threads.highlightUntil} > now(), false)`,
+    readFloor: viewerId
+      ? sql<number | null>`(select ${threadReads.lastFloor} from ${threadReads} where ${threadReads.userId} = ${viewerId} and ${threadReads.threadId} = ${threads.id})`
+      : sql<number | null>`null::int`,
+  };
+}
+
+/** 热门：近 48 小时的回复数为主、浏览数为辅，只取前若干条，不分页 */
+export async function listHotThreads(limit: number, viewerId?: string): Promise<ThreadListRow[]> {
+  const recentReplies = sql<number>`(select count(*)::int from ${posts} where ${posts.threadId} = ${threads.id} and ${posts.createdAt} > now() - interval '48 hours' and ${posts.state} = 'visible')`;
+  return db
+    .select({
+      ...LIST_COLUMNS,
+      ...listExtras(viewerId),
+    })
+    .from(threads)
+    .innerJoin(boards, eq(threads.boardId, boards.id))
+    .innerJoin(users, eq(threads.authorId, users.id))
+    .where(
+      and(
+        sql`${threads.status} <> 'archived'`,
+        sql`${threads.deletedAt} is null`,
+        sql`${threads.minTrustLevel} = 0`,
+        sql`${threads.lastPostedAt} > now() - interval '48 hours'`,
+      ),
+    )
+    .orderBy(desc(sql`${recentReplies} * 10 + ln(${threads.viewCount} + 1)`), desc(threads.lastPostedAt))
+    .limit(limit);
+}
+
+/** 相关主题：共享标签越多越靠前，其次同版块，最后按最近活跃 */
+export async function listRelatedThreads(threadId: string, limit: number): Promise<ThreadListRow[]> {
+  const shared = sql<number>`(select count(*)::int from thread_tags t1 join thread_tags t2 on t2.tag_id = t1.tag_id where t1.thread_id = ${threadId} and t2.thread_id = ${threads.id})`;
+  const sameBoard = sql<number>`case when ${threads.boardId} = (select src.board_id from threads src where src.id = ${threadId}) then 1 else 0 end`;
+  return db
+    .select({
+      ...LIST_COLUMNS,
+      ...listExtras(undefined),
+    })
+    .from(threads)
+    .innerJoin(boards, eq(threads.boardId, boards.id))
+    .innerJoin(users, eq(threads.authorId, users.id))
+    .where(
+      and(
+        sql`${threads.id} <> ${threadId}`,
+        sql`${threads.status} <> 'archived'`,
+        sql`${threads.deletedAt} is null`,
+        sql`${threads.minTrustLevel} = 0`,
+        sql`(${shared} > 0 or ${sameBoard} = 1)`,
+      ),
+    )
+    .orderBy(desc(shared), desc(sameBoard), desc(threads.lastPostedAt))
+    .limit(limit);
+}
+
+const LIST_COLUMNS = {
+  id: threads.id,
+  number: threads.number,
+  title: threads.title,
+  status: threads.status,
+  kind: threads.kind,
+  isPinned: threads.isPinned,
+  isFeatured: threads.isFeatured,
+  isSolved: sql<boolean>`${threads.solvedPostId} is not null`,
+  solvedPostId: threads.solvedPostId,
+  postCount: threads.postCount,
+  viewCount: threads.viewCount,
+  lastPostedAt: threads.lastPostedAt,
+  createdAt: threads.createdAt,
+  boardSlug: boards.slug,
+  boardName: boards.name,
+  authorHandle: users.handle,
+  authorDisplayName: users.displayName,
+  authorAvatarUrl: users.avatarUrl,
+};
+
+/** 主题列表分页用「排序键 + id」复合断点，只用 sort_key 会漏同一时间戳的记录。 */
 export async function listThreads(
   query: ThreadQuery,
 ): Promise<{ rows: ThreadListRow[]; nextCursor: { key: string; id: string } | null }> {
   const spec = SORT_SPECS[query.sort];
   const conditions: SQL[] = [
     sql`${threads.status} <> 'archived'`,
-    // 软删除的主题在每一个出口上都必须消失：列表、详情、检索、feed。
-    // 只在一个地方过滤，等于给别的入口留了一条读到它的路。
+    // 软删除主题必须在每个出口都消失，不能只在某一处过滤。
     sql`${threads.deletedAt} is null`,
   ];
 
   if (query.boardSlug) {
     conditions.push(sql`lower(${boards.slug}) = lower(${query.boardSlug})`);
+  }
+  if (query.tagSlug) {
+    // 标签过滤用 EXISTS 而非 join：join 会按标签数重复行，破坏「多取一条」分页判断。
+    conditions.push(
+      sql`exists (
+        select 1 from ${threadTags}
+        join ${tags} on ${tags.id} = ${threadTags.tagId}
+        where ${threadTags.threadId} = ${threads.id}
+          and lower(${tags.slug}) = lower(${query.tagSlug})
+      )`,
+    );
   }
   if (query.featuredOnly) {
     conditions.push(sql`${threads.isFeatured} = true`);
@@ -78,9 +180,27 @@ export async function listThreads(
   if (query.solvedOnly) {
     conditions.push(sql`${threads.solvedPostId} is not null`);
   }
+  if (query.followedBy) {
+    // 同标签过滤用 EXISTS：不改变行数，分页的「多取一条」判断不受影响
+    conditions.push(
+      sql`exists (
+        select 1 from ${follows}
+        where ${follows.followerId} = ${query.followedBy}
+          and ${follows.followeeId} = ${threads.authorId}
+      )`,
+    );
+  }
+  if (query.viewerId) {
+    conditions.push(
+      sql`not exists (
+        select 1 from ${userBlocks}
+        where ${userBlocks.blockerId} = ${query.viewerId}
+          and ${userBlocks.blockedId} = ${threads.authorId}
+      )`,
+    );
+  }
   if (query.after) {
-    // 断点键的类型由排序决定：时间字段传 Date，计数传数字。
-    // 用字符串直接比较时间会踩时区与格式的坑，所以统一转成真实类型。
+    // 断点键随排序转成真实类型（时间 Date、计数数字），避免时区与格式问题。
     const isCountSort = query.sort === "most_replied";
     const cursorValue: Date | number = isCountSort ? Number(query.after.key) : new Date(query.after.key);
     if (isCountSort && !Number.isFinite(cursorValue as number)) {
@@ -94,6 +214,7 @@ export async function listThreads(
   const rows = await db
     .select({
       id: threads.id,
+      number: threads.number,
       title: threads.title,
       status: threads.status,
       kind: threads.kind,
@@ -110,7 +231,7 @@ export async function listThreads(
       authorHandle: users.handle,
       authorDisplayName: users.displayName,
       authorAvatarUrl: users.avatarUrl,
-      authorTitle: sql<string | null>`(select name from titles where titles.id = users.title_id)`,
+      ...listExtras(query.viewerId),
     })
     .from(threads)
     .innerJoin(boards, eq(threads.boardId, boards.id))
@@ -135,19 +256,51 @@ export async function listThreads(
 }
 
 /** 主题详情的基础信息（不含楼层）。 */
-/** 详情页比列表多一个 boardId：板块版主的权限要按它算。 */
+/** 详情页比列表多一个 boardId 与 authorId：板块版主权限与「只看楼主」要按它们算。 */
 export interface ThreadDetailRow extends ThreadListRow {
   boardId: string;
+  authorId: string;
+  minTrustLevel: number;
+  lotteryPrize: string | null;
+  lotteryWinnerCount: number;
+  lotteryWinners: unknown;
+  lotteryDrawnAt: Date | null;
 }
 
-export async function findThreadById(id: string): Promise<ThreadDetailRow | null> {
+const THREAD_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** 将路径参数（递增序号或 UUID）统一解析为内部 thread.id（UUID）。 */
+export async function resolveThreadId(idOrNumber: string): Promise<string | null> {
+  const trimmed = idOrNumber.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (!Number.isSafeInteger(num) || num <= 0) return null;
+    const rows = await db
+      .select({ id: threads.id })
+      .from(threads)
+      .where(and(eq(threads.number, num), sql`${threads.deletedAt} is null`))
+      .limit(1);
+    return rows[0]?.id ?? null;
+  }
+  if (THREAD_UUID_RE.test(trimmed)) return trimmed;
+  return null;
+}
+
+export async function findThreadById(id: string, viewerId?: string): Promise<ThreadDetailRow | null> {
   const rows = await db
     .select({
       id: threads.id,
+      number: threads.number,
       boardId: threads.boardId,
+      authorId: threads.authorId,
       title: threads.title,
       status: threads.status,
       kind: threads.kind,
+      minTrustLevel: threads.minTrustLevel,
+      lotteryPrize: threads.lotteryPrize,
+      lotteryWinnerCount: threads.lotteryWinnerCount,
+      lotteryWinners: threads.lotteryWinners,
+      lotteryDrawnAt: threads.lotteryDrawnAt,
       isPinned: threads.isPinned,
       isFeatured: threads.isFeatured,
       isSolved: sql<boolean>`${threads.solvedPostId} is not null`,
@@ -161,7 +314,7 @@ export async function findThreadById(id: string): Promise<ThreadDetailRow | null
       authorHandle: users.handle,
       authorDisplayName: users.displayName,
       authorAvatarUrl: users.avatarUrl,
-      authorTitle: sql<string | null>`(select name from titles where titles.id = users.title_id)`,
+      ...listExtras(viewerId),
     })
     .from(threads)
     .innerJoin(boards, eq(threads.boardId, boards.id))
@@ -175,6 +328,7 @@ export async function findThreadById(id: string): Promise<ThreadDetailRow | null
 export interface PostListRow {
   id: string;
   floor: number;
+  bodyMd: string;
   bodyHtml: string;
   bodyText: string;
   state: "visible" | "hidden" | "deleted";
@@ -186,7 +340,6 @@ export interface PostListRow {
   authorHandle: string;
   authorDisplayName: string;
   authorAvatarUrl: string | null;
-  authorTitle: string | null;
   authorRole: string;
   authorTrustLevel: number;
   replyToId: string | null;
@@ -198,24 +351,43 @@ export interface PostListRow {
   quoteBodyText: string | null;
 }
 
-/**
- * 主题的楼层列表。
- *
- * 软删除的楼层仍然返回（state='deleted'），由前端渲染成占位——
- * 直接过滤掉会让楼层号出现空洞，读者会以为中间的内容丢了。
- */
-export async function listPostsByThread(threadId: string, limit: number): Promise<PostListRow[]> {
-  // 自连接用 drizzle 的 alias，而不是手写 SQL 表别名：
-  // 手写字符串别名拿不到列级类型，floor / body_text 全要退回 unknown。
+export interface ListPostsOptions {
+  afterFloor?: number;
+  sort?: "asc" | "desc";
+  authorId?: string;
+}
+
+/** 主题楼层列表保留软删除楼层（state='deleted'）供前端占位，避免楼层号出现空洞。 */
+export async function listPostsByThread(
+  threadId: string,
+  limit: number,
+  options: ListPostsOptions = {},
+): Promise<PostListRow[]> {
+  // 自连接用 drizzle alias 而非手写表别名，手写别名拿不到列级类型。
   const replyPost = alias(posts, "reply_post");
   const replyAuthor = alias(users, "reply_author");
   const quotePost = alias(posts, "quote_post");
   const quoteAuthor = alias(users, "quote_author");
 
+  const conditions: SQL[] = [eq(posts.threadId, threadId)];
+  if (options.authorId) {
+    conditions.push(eq(posts.authorId, options.authorId));
+  }
+  if (options.afterFloor !== undefined) {
+    conditions.push(
+      options.sort === "desc"
+        ? sql`${posts.floor} < ${options.afterFloor}`
+        : sql`${posts.floor} > ${options.afterFloor}`,
+    );
+  }
+
+  const orderDir = options.sort === "desc" ? desc(posts.floor) : asc(posts.floor);
+
   return db
     .select({
       id: posts.id,
       floor: posts.floor,
+      bodyMd: posts.bodyMd,
       bodyHtml: posts.bodyHtml,
       bodyText: posts.bodyText,
       state: posts.state,
@@ -227,7 +399,6 @@ export async function listPostsByThread(threadId: string, limit: number): Promis
       authorHandle: users.handle,
       authorDisplayName: users.displayName,
       authorAvatarUrl: users.avatarUrl,
-      authorTitle: sql<string | null>`(select name from titles where titles.id = users.title_id)`,
       authorRole: users.role,
       authorTrustLevel: users.trustLevel,
       replyToId: posts.replyToId,
@@ -246,8 +417,8 @@ export async function listPostsByThread(threadId: string, limit: number): Promis
     .leftJoin(replyAuthor, eq(replyAuthor.id, replyPost.authorId))
     .leftJoin(quotePost, eq(quotePost.id, posts.quotePostId))
     .leftJoin(quoteAuthor, eq(quoteAuthor.id, quotePost.authorId))
-    .where(eq(posts.threadId, threadId))
-    .orderBy(asc(posts.floor))
+    .where(and(...conditions))
+    .orderBy(orderDir)
     .limit(limit);
 }
 
@@ -273,12 +444,7 @@ export async function findThreadManageState(id: string): Promise<ThreadManageSta
   return rows[0] ?? null;
 }
 
-/**
- * 更新主题的管理状态。
- *
- * 只写传进来的字段，没传的保持原值 —— 用 undefined 而不是 false 表达「不改」。
- * 这一点很重要：如果这里用 false 兜底，一次「只看置顶」的请求会把精华位清掉。
- */
+/** 更新主题管理状态只写传入字段，用 undefined 而非 false 表示「不改」。 */
 export async function updateThreadManageState(
   id: string,
   patch: { status?: "open" | "locked" | "archived"; isPinned?: boolean; isFeatured?: boolean },
@@ -290,6 +456,13 @@ export async function updateThreadManageState(
   if (Object.keys(set).length === 0) return;
 
   await db.update(threads).set(set).where(eq(threads.id, id));
+}
+
+export async function updateThreadBoard(id: string, boardId: string): Promise<boolean> {
+  const board = await db.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId)).limit(1);
+  if (board.length === 0) return false;
+  await db.update(threads).set({ boardId }).where(eq(threads.id, id));
+  return true;
 }
 
 export interface ThreadTagRow {
@@ -309,6 +482,41 @@ export async function listTagsForThreads(threadIds: string[]): Promise<ThreadTag
     .where(inArray(threadTags.threadId, threadIds))
     .orderBy(asc(tags.name));
 }
+
+export interface ThreadLastPosterRow {
+  threadId: string;
+  displayName: string;
+}
+
+/**
+ * 批量取每个主题最后一条可见回复的作者。
+ * DISTINCT ON 走 posts_thread_floor_idx；只认楼层号 > 1 的行——第 1 楼是主题正文，
+ * 把楼主算成「最后回复」会误导。没有回复的主题不会出现在结果里。
+ */
+export async function listLastPostersForThreads(
+  threadIds: string[],
+): Promise<ThreadLastPosterRow[]> {
+  if (threadIds.length === 0) return [];
+
+  // 每个主题只要最后一层：LATERAL + LIMIT 1 沿 (thread_id, floor) 索引倒着取一行。
+  // 原来的 DISTINCT ON 要把这些主题的全部可见楼层读出来排序，回帖越多越慢
+  const ids = sql.join(
+    threadIds.map((id) => sql`${id}::uuid`),
+    sql`, `,
+  );
+  const result = await db.execute<{ thread_id: string; display_name: string }>(sql`
+    select t.id as thread_id, u.display_name
+    from unnest(array[${ids}]) as t(id)
+    cross join lateral (
+      select p.author_id from ${posts} p
+      where p.thread_id = t.id and p.state = 'visible' and p.floor > 1
+      order by p.floor desc
+      limit 1
+    ) lp
+    join ${users} u on u.id = lp.author_id
+  `);
+  return result.rows.map((row) => ({ threadId: row.thread_id, displayName: row.display_name }));
+}
 /* ---------- 主题编辑：标题与标签 ---------- */
 
 export interface ThreadForEdit {
@@ -318,12 +526,7 @@ export interface ThreadForEdit {
   title: string;
 }
 
-/**
- * 编辑前要的那几列。
- *
- * 不复用 findThreadById：那个查询为了详情展示连着 boards 与 users，
- * 而「能不能改」只取决于作者是谁 —— 多 join 两张表在这一步纯属浪费。
- */
+/** 编辑前要的几列；不复用详情查询，避免多余 join。 */
 export async function findThreadForEdit(id: string): Promise<ThreadForEdit | null> {
   const rows = await db
     .select({
@@ -339,23 +542,12 @@ export async function findThreadForEdit(id: string): Promise<ThreadForEdit | nul
   return rows[0] ?? null;
 }
 
-/**
- * 软删除主题。
- *
- * 只写一个时间戳：楼层、订阅、标签全留着。恢复时不需要重建任何东西，
- * 而删掉的这段时间里所有出口都已经把它过滤干净了。
- */
+/** 软删除主题：只写时间戳，楼层/订阅/标签全留，恢复无需重建。 */
 export async function softDeleteThread(id: string): Promise<void> {
   await db.update(threads).set({ deletedAt: new Date() }).where(eq(threads.id, id));
 }
 
-/**
- * 改标题。
- *
- * titleTokens 必须跟着改：检索读的是那一列的分词结果。只改标题不改分词，
- * 结果是「改完搜新标题搜不到、搜旧标题反而命中」—— 这种不一致最难被发现，
- * 因为页面上看起来一切正常。
- */
+/** 改标题时 titleTokens 必须同步更新，否则新标题搜不到、旧标题反而命中。 */
 export async function updateThreadTitle(
   id: string,
   title: string,
@@ -364,16 +556,7 @@ export async function updateThreadTitle(
   await db.update(threads).set({ title, titleTokens }).where(eq(threads.id, id));
 }
 
-/**
- * 整组替换标签。
- *
- * 不是追加：编辑标签的语义就是「这一组是我要的」，追加会让用户没法去掉标签。
- * usage_count 在同一个事务里手工增减 —— 它是「热门标签」的唯一排序依据，
- * 拿到事务外再扫一遍关系表既慢，又会和并发写入打架。
- *
- * 增量的那一侧按**实际插入成功的行**算（onConflictDoNothing + returning）：
- * 两个人同时给同一主题挂同一个标签时，第二个人插不进去，也就不该 +1。
- */
+/** 整组替换标签，usage_count 在同一事务内按实际插入成功的行增减。 */
 export async function replaceThreadTags(threadId: string, slugs: string[]): Promise<void> {
   const desired = [...new Set(slugs.map((slug) => slug.trim().toLowerCase()).filter(Boolean))];
 

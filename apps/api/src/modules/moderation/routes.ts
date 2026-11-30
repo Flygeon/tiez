@@ -31,6 +31,10 @@ const resolveSchema = z.object({
   resolution: z.string().trim().max(500).optional(),
 });
 
+const batchSchema = resolveSchema.extend({
+  ids: z.array(z.string().uuid()).min(1).max(100),
+});
+
 const visibilitySchema = z.object({
   state: z.enum(["visible", "hidden", "deleted"]),
 });
@@ -64,6 +68,22 @@ export async function moderationRoutes(app: FastifyInstance): Promise<void> {
     return reply.status(204).send();
   });
 
+  /** 批量处理：逐条走单条逻辑（各自留审计、各自回告举报人），已处理过的跳过 */
+  app.post("/api/moderation/reports/batch", async (request) => {
+    const user = await requireUser(request);
+    const input = batchSchema.parse(request.body);
+    let done = 0;
+    for (const id of input.ids) {
+      try {
+        await resolveReportById(user, id, { status: input.status, resolution: input.resolution }, request.ip);
+        done += 1;
+      } catch {
+        // 单条失败（已处理、不存在）不影响其余
+      }
+    }
+    return { done, total: input.ids.length };
+  });
+
   app.put<{ Params: { id: string } }>("/api/moderation/posts/:id/visibility", async (request, reply) => {
     const user = await requireUser(request);
     const id = assertUuid(request.params.id, "楼层 id");
@@ -80,13 +100,7 @@ export async function moderationRoutes(app: FastifyInstance): Promise<void> {
     return reply.send(result);
   });
 
-  /**
-   * 删除账号。只有管理员能做 —— 维护者能禁言，但不该能抹掉一个账号。
-   *
-   * 返回 mode 告诉前端实际发生了什么：hard 是真的删了，
-   * soft 是保留审计痕迹只做注销。前端要据此给出不同的提示，
-   * 否则用户以为「删了」，实际数据库里还在。
-   */
+  /** 删除账号仅管理员可做；返回 mode 区分 hard 真删与 soft 注销。 */
   app.delete<{ Params: { id: string } }>("/api/moderation/users/:id", async (request, reply) => {
     const user = await requireUser(request);
     const id = assertUuid(request.params.id, "用户 id");
@@ -94,7 +108,7 @@ export async function moderationRoutes(app: FastifyInstance): Promise<void> {
     return reply.send(result);
   });
 
-  app.get<{ Querystring: { cursor?: string; limit?: string } }>(
+  app.get<{ Querystring: { cursor?: string; limit?: string; actor?: string; action?: string } }>(
     "/api/moderation/audit",
     async (request) => {
       const user = await requireUser(request);

@@ -11,16 +11,7 @@ import { ApiError, apiSend, resetCsrfToken } from "@/lib/api";
 import type { AuthResponse } from "@/lib/types";
 import { useSession } from "@/features/auth/session";
 
-/**
- * 登录页上的通行密钥入口。
- *
- * 传 identifier 就是「我知道我是谁」这条路：服务端只列这个账号名下的凭据，
- * 浏览器直接把请求交给对应的认证器，用户只按一下指纹。留空则是无用户名登录，
- * 由浏览器列出这台设备上的所有钥匙让人挑 —— 两条路用的是同一个接口。
- *
- * 失败在这里就地显示，不跳页：登录失败最常见的原因是用户点了取消，
- * 把人送到另一个页面去看一句话，等于把一次尝试变成两次。
- */
+/** 传 identifier 与留空走同一个接口：前者列该账号凭据，后者由浏览器挑设备上的钥匙 */
 export function PasskeyLoginButton({ identifier = "" }: { identifier?: string }) {
   const { setUser } = useSession();
   const { route } = useLocation();

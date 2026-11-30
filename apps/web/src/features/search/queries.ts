@@ -7,14 +7,11 @@ import type {
   AdminUserStatus,
   AuditItem,
   AuditResponse,
-  CreateEntryInput,
-  EntriesResponse,
-  EntryDetail,
-  EntryItem,
-  EntryRevisionsResponse,
   MetricsBoards,
   MetricsOverview,
   MetricsSeries,
+  FollowListResponse,
+  ProfilePostsResponse,
   ProfileThreadsResponse,
   PublicProfile,
   SettingsExport,
@@ -30,8 +27,6 @@ import type {
   SearchSort,
   SubscriptionMode,
   SubscriptionResponse,
-  SubscriptionsResponse,
-  SuggestResponse,
   UnreadCountResponse,
   PrivilegesResponse,
   PublicConfig,
@@ -47,10 +42,7 @@ import type {
   AdminTagItem,
   AdminGroupItem,
   AdminGroupsResponse,
-  AdminTitlesResponse,
   GroupMembersResponse,
-  MyTitlesResponse,
-  TitleItem,
   AdminTagsResponse,
   TagMergeResponse,
   BlocksResponse,
@@ -60,24 +52,33 @@ import type {
 } from "@/lib/types";
 
 
-/**
- * 检索的数据获取。
- *
- * 用 useInfiniteQuery 而不是「先取一页再手动翻」：游标在服务端，
- * 第二页要带上一页的 nextCursor，手写状态机只会把这件事做错一次。
- */
+/** 检索用 useInfiniteQuery：游标在服务端，第二页必须带上一页的 nextCursor */
 export interface SearchParams {
   q: string;
   board?: string;
   tag?: string;
   sort: SearchSort;
+  /** 作者 handle */
+  author?: string;
+  /** 时间范围 day / week / month / year，缺省不限 */
+  range?: string;
+  solvedOnly?: boolean;
   enabled?: boolean;
 }
 
 export function useSearch(params: SearchParams) {
   return useInfiniteQuery({
     // 查询词进 queryKey：换一个词就是另一份结果，不能复用上一词的缓存。
-    queryKey: ["search", params.q, params.board ?? "all", params.tag ?? "all", params.sort],
+    queryKey: [
+      "search",
+      params.q,
+      params.board ?? "all",
+      params.tag ?? "all",
+      params.sort,
+      params.author ?? "",
+      params.range ?? "any",
+      params.solvedOnly ? "solved" : "all",
+    ],
     enabled: (params.enabled ?? true) && params.q.trim().length > 0,
     queryFn: async ({ pageParam }: { pageParam: string | undefined }) => {
       const search = new URLSearchParams();
@@ -85,6 +86,9 @@ export function useSearch(params: SearchParams) {
       search.set("sort", params.sort);
       if (params.board) search.set("board", params.board);
       if (params.tag) search.set("tag", params.tag);
+      if (params.author) search.set("author", params.author);
+      if (params.range) search.set("range", params.range);
+      if (params.solvedOnly) search.set("solved", "1");
       if (pageParam) search.set("cursor", pageParam);
       return apiGet<SearchResponse>(`/api/search?${search.toString()}`);
     },
@@ -94,26 +98,10 @@ export function useSearch(params: SearchParams) {
 }
 
 export function flattenSearch(pages: SearchResponse[] | undefined) {
-  if (!pages || pages.length === 0) return { results: [], entries: [], hasMore: false };
+  if (!pages || pages.length === 0) return { results: [], users: [], hasMore: false };
   const results = pages.flatMap((page) => page.results);
-  // 条目只挂在第一页，所以直接取第一页的那一份，不用跨页累加。
-  const entries = pages[0]?.entries ?? [];
-  return { results, entries, hasMore: pages[pages.length - 1]?.nextCursor != null };
-}
-
-/**
- * 前缀补全。
- *
- * staleTime 设得很短：补全的结果随输入变化，缓存住只会让人看到旧的建议。
- * 而且它只在输入框聚焦且有关键词时才发请求。
- */
-export function useSuggest(q: string) {
-  return useQuery<SuggestResponse>({
-    queryKey: ["suggest", q],
-    queryFn: () => apiGet<SuggestResponse>(`/api/search/suggest?q=${encodeURIComponent(q)}`),
-    enabled: q.trim().length > 0,
-    staleTime: 10_000,
-  });
+  const users = pages[0]?.users ?? [];
+  return { results, users, hasMore: pages[pages.length - 1]?.nextCursor != null };
 }
 
 /* ---------- 通知 ---------- */
@@ -121,8 +109,7 @@ export function useSuggest(q: string) {
 export function useNotifications(filter: "all" | "unread", enabled = true) {
   return useInfiniteQuery({
     queryKey: ["notifications", filter],
-    // 未登录时关掉请求：hooks 必须在 early return 之前调用，
-    // 所以「要不要发这个请求」只能靠 enabled 表达，不能在组件里写 if。
+    // 未登录靠 enabled 关请求：hooks 必须在 early return 前调用，组件里不能写 if
     enabled,
     queryFn: async ({ pageParam }: { pageParam: string | undefined }) => {
       const search = new URLSearchParams();
@@ -150,24 +137,13 @@ export function flattenNotifications(pages: NotificationsResponse[] | undefined)
   };
 }
 
-/**
- * 未读数。
- *
- * C-08 之前它是唯一的更新机制（20 秒轮询）；现在实时在时完全不轮询，
- * 只有 SSE 断开才退回 20 秒 —— 让「实时挂掉」退化成「慢 20 秒」，
- * 而不是「不再更新」。
- */
+/** 实时连接正常时不轮询；SSE 断开才退回 20 秒兜底 */
 export function useUnreadCount(enabled: boolean, realtimeConnected = false) {
   return useQuery<UnreadCountResponse>({
     queryKey: ["unread-count"],
     queryFn: () => apiGet<UnreadCountResponse>("/api/notifications/unread-count"),
     enabled,
-    /**
-     * SSE 连着时不轮询，断了才退回 20 秒轮询。
-     *
-     * 这是 C-08 的核心收益：实时在时不需要任何轮询；
-     * 而实时挂掉时功能仍在（只是延迟回到 20 秒），不是突然不更新了。
-     */
+    /** SSE 连着时不轮询，断了才退回 20 秒轮询 */
     refetchInterval: realtimeConnected ? false : 20_000,
     staleTime: realtimeConnected ? 60_000 : 10_000,
   });
@@ -217,14 +193,6 @@ export function useSetSubscription(threadId: string) {
   });
 }
 
-export function useSubscriptions(enabled: boolean) {
-  return useQuery<SubscriptionsResponse>({
-    queryKey: ["subscriptions"],
-    queryFn: () => apiGet<SubscriptionsResponse>("/api/subscriptions"),
-    enabled,
-  });
-}
-
 /* ---------- 治理 ---------- */
 
 export function useReports(status: ReportStatus | "all") {
@@ -263,6 +231,21 @@ export function useResolveReport() {
   });
 }
 
+export function useBatchResolveReports() {
+  const queryClient = useQueryClient();
+  return useMutation<
+    { done: number; total: number },
+    unknown,
+    { ids: string[]; status: "accepted" | "rejected" }
+  >({
+    mutationFn: (input) => apiSend("POST", "/api/moderation/reports/batch", input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["reports"] });
+      void queryClient.invalidateQueries({ queryKey: ["audit"] });
+    },
+  });
+}
+
 export function useSetPostVisibility() {
   const queryClient = useQueryClient();
   return useMutation<void, unknown, { postId: string; state: "visible" | "hidden" | "deleted" }>({
@@ -288,13 +271,18 @@ export function useSetSuspension() {
   });
 }
 
-export function useAuditLog(enabled: boolean) {
+export function useAuditLog(
+  enabled: boolean,
+  filter: { actor: string; action: string } = { actor: "", action: "" },
+) {
   return useInfiniteQuery({
-    queryKey: ["audit"],
+    queryKey: ["audit", filter.actor, filter.action],
     enabled,
     queryFn: async ({ pageParam }: { pageParam: string | undefined }) => {
       const search = new URLSearchParams();
       search.set("limit", "30");
+      if (filter.actor) search.set("actor", filter.actor);
+      if (filter.action) search.set("action", filter.action);
       if (pageParam) search.set("cursor", pageParam);
       return apiGet<AuditResponse>(`/api/moderation/audit?${search.toString()}`);
     },
@@ -311,74 +299,6 @@ export function flattenAudit(pages: AuditResponse[] | undefined) {
   };
 }
 
-/* ---------- 条目 ---------- */
-
-export function useEntries() {
-  return useInfiniteQuery({
-    queryKey: ["entries"],
-    queryFn: async ({ pageParam }: { pageParam: string | undefined }) => {
-      const search = new URLSearchParams();
-      search.set("limit", "20");
-      if (pageParam) search.set("cursor", pageParam);
-      return apiGet<EntriesResponse>(`/api/entries?${search.toString()}`);
-    },
-    initialPageParam: undefined as string | undefined,
-    getNextPageParam: (lastPage: EntriesResponse) => lastPage.nextCursor ?? undefined,
-  });
-}
-
-export function flattenEntries(pages: EntriesResponse[] | undefined) {
-  if (!pages || pages.length === 0) return { entries: [] as EntryItem[], hasMore: false };
-  return {
-    entries: pages.flatMap((page) => page.entries),
-    hasMore: pages[pages.length - 1]?.nextCursor != null,
-  };
-}
-
-export function useEntry(slug: string | undefined) {
-  return useQuery<EntryDetail>({
-    queryKey: ["entry", slug ?? ""],
-    queryFn: () => apiGet<EntryDetail>(`/api/entries/${slug}`),
-    enabled: Boolean(slug),
-  });
-}
-
-export function useEntryRevisions(slug: string | undefined, enabled = true) {
-  return useQuery<EntryRevisionsResponse>({
-    queryKey: ["entry-revisions", slug ?? ""],
-    queryFn: () => apiGet<EntryRevisionsResponse>(`/api/entries/${slug}/revisions`),
-    enabled: Boolean(slug) && enabled,
-  });
-}
-
-export function useCreateEntry() {
-  const queryClient = useQueryClient();
-  return useMutation<{ id: string; slug: string }, unknown, CreateEntryInput>({
-    mutationFn: (input) => apiSend("POST", "/api/entries", input),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["entries"] });
-    },
-  });
-}
-
-export function useUpdateEntry(slug: string) {
-  const queryClient = useQueryClient();
-  return useMutation<
-    { version: number },
-    unknown,
-    { title?: string; bodyHtml?: string; status?: "draft" | "published" }
-  >({
-    mutationFn: (input) => apiSend("PATCH", `/api/entries/${slug}`, input),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["entry", slug] });
-      void queryClient.invalidateQueries({ queryKey: ["entry-revisions", slug] });
-      void queryClient.invalidateQueries({ queryKey: ["entries"] });
-    },
-  });
-}
-
-
-
 /* ---------- 成员 ---------- */
 
 export function useProfile(handle: string | undefined) {
@@ -389,11 +309,45 @@ export function useProfile(handle: string | undefined) {
   });
 }
 
+export function useFollowList(
+  handle: string | undefined,
+  direction: "followers" | "following",
+  enabled: boolean,
+) {
+  return useQuery<FollowListResponse>({
+    queryKey: ["follow-list", handle ?? "", direction],
+    queryFn: () => apiGet<FollowListResponse>(`/api/users/${handle}/${direction}`),
+    enabled: Boolean(handle) && enabled,
+  });
+}
+
+/** 关注/取关后重取资料（计数与按钮状态）、关注列表，以及首页「关注」筛选的主题 */
+export function useToggleFollow(handle: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (follow: boolean) =>
+      apiSend<void>(follow ? "PUT" : "DELETE", `/api/users/${handle}/follow`),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["profile"] });
+      void queryClient.invalidateQueries({ queryKey: ["follow-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["threads"] });
+    },
+  });
+}
+
 export function useProfileThreads(handle: string | undefined) {
   return useQuery<ProfileThreadsResponse>({
     queryKey: ["profile-threads", handle ?? ""],
     queryFn: () => apiGet<ProfileThreadsResponse>(`/api/users/${handle}/threads`),
     enabled: Boolean(handle),
+  });
+}
+
+export function useProfilePosts(handle: string | undefined, enabled: boolean) {
+  return useQuery<ProfilePostsResponse>({
+    queryKey: ["profile-posts", handle ?? ""],
+    queryFn: () => apiGet<ProfilePostsResponse>(`/api/users/${handle}/posts`),
+    enabled: Boolean(handle) && enabled,
   });
 }
 
@@ -488,12 +442,7 @@ export function usePatchBoard() {
   });
 }
 
-/**
- * 删板块。
- *
- * 板块下还有主题时后端会拒绝（422），前端不做预判：那一条规则写在服务端，
- * 抄一份到前端只会让两边不一致。
- */
+/** 板块下还有主题时后端拒绝（422），前端不做预判 */
 export function useDeleteBoard() {
   const queryClient = useQueryClient();
   return useMutation<{ id: string }, unknown, string>({
@@ -531,12 +480,7 @@ export function usePatchTag() {
   });
 }
 
-/**
- * 合并标签。合并不可撤销，所以页面那边必须走确认弹窗。
- *
- * 合并会改写主题与标签的关系，所以顺带失效主题列表与搜索结果 ——
- * 否则用户会看到「刚合并完，主题上还挂着旧标签」。
- */
+/** 合并标签不可撤销，页面必须走确认弹窗，并失效主题与搜索缓存 */
 export function useMergeTag() {
   const queryClient = useQueryClient();
   return useMutation<TagMergeResponse, unknown, { sourceId: string; targetId: string }>({
@@ -551,12 +495,7 @@ export function useMergeTag() {
   });
 }
 
-/**
- * 站点设置。
- *
- * 返回值里带着 catalog：表单的字段、标签、取值范围都由服务端给，
- * 前端不再抄一份，也就不会出现「前端说 60 字，后端说 200 字」。
- */
+/** 站点设置：表单的字段、标签与取值范围全由服务端 catalog 下发 */
 export function useAdminSettings(enabled: boolean) {
   return useQuery<SiteSettingsResponse>({
     queryKey: ["admin-settings"],
@@ -570,8 +509,7 @@ export function useUpdateSettings() {
   return useMutation<SiteSettingsResponse, unknown, { values: Record<string, SiteSettingValue> }>({
     mutationFn: ({ values }) => apiSend("PUT", "/api/admin/settings", { values }),
     onSuccess: (payload) => {
-      // 直接把响应写回缓存：服务端返回的就是「改完之后」的完整设置，
-      // 再单独取一次只会让表单短暂闪回旧值。
+      // 直接把响应写回缓存，再单独取一次会让表单闪回旧值
       queryClient.setQueryData(["admin-settings"], payload);
       void queryClient.invalidateQueries({ queryKey: ["public-config"] });
     },
@@ -597,12 +535,7 @@ export function useImportSettings() {
   });
 }
 
-/**
- * 后台权限面板。
- *
- * 带关键词时服务端会去全站搜人：不搜的话，想给一个普通成员单独开一项权限，
- * 就只剩「先把角色提到维护者」这一条路，而那一步顺带给了治理权限。
- */
+/** 带关键词时服务端全站搜人，避免只能先把角色提到维护者才能赋权 */
 export function usePrivileges(query: string, enabled: boolean) {
   return useQuery<PrivilegesResponse>({
     queryKey: ["admin-privileges", query],
@@ -625,16 +558,29 @@ export function useSetPrivileges() {
   });
 }
 
-/**
- * 站点公开配置。
- *
- * 未登录也要能拿：侧栏标题与注册入口都依赖它，
- * 而这些正是一个人打开首页最先看到的东西。
- */
+let cachedBootConfig: PublicConfig | undefined;
+let bootConfigRead = false;
+
+function readBootConfig(): PublicConfig | undefined {
+  if (bootConfigRead) return cachedBootConfig;
+  bootConfigRead = true;
+  try {
+    const raw = document.head
+      .querySelector<HTMLMetaElement>('meta[name="tiez-boot"]')
+      ?.getAttribute("content");
+    if (raw) cachedBootConfig = JSON.parse(raw) as PublicConfig;
+  } catch {
+    // 忽略损坏的引导元数据，回退到接口请求
+  }
+  return cachedBootConfig;
+}
+
+/** 未登录也要能拿：侧栏标题与注册入口都依赖站点公开配置 */
 export function usePublicConfig() {
   return useQuery<PublicConfig>({
     queryKey: ["public-config"],
     queryFn: () => apiGet<PublicConfig>("/api/public/config"),
+    placeholderData: readBootConfig(),
     staleTime: 60_000,
   });
 }
@@ -695,16 +641,6 @@ export function useMetricsBoards(range: MetricsRange, enabled: boolean) {
     queryKey: ["metrics-boards", range],
     queryFn: () => apiGet<MetricsBoards>(`/api/metrics/boards?range=${range}`),
     enabled,
-  });
-}
-
-export function useArchiveEntry(slug: string) {
-  const queryClient = useQueryClient();
-  return useMutation<void, unknown, void>({
-    mutationFn: () => apiSend("DELETE", `/api/entries/${slug}`),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["entries"] });
-    },
   });
 }
 
@@ -857,12 +793,13 @@ export function useSendMessage(handle: string) {
   });
 }
 
-export function useUnreadMessages(enabled: boolean) {
+/** 同通知未读数：SSE 的 message 事件会失效这条缓存，连着时不必再每分钟轮询 */
+export function useUnreadMessages(enabled: boolean, realtimeConnected = false) {
   return useQuery<UnreadMessagesResponse>({
     queryKey: ["unread-messages"],
     queryFn: () => apiGet<UnreadMessagesResponse>("/api/messages/unread"),
     enabled,
-    refetchInterval: 60_000,
+    refetchInterval: realtimeConnected ? false : 60_000,
   });
 }
 
@@ -892,75 +829,6 @@ export function useUnblockUser() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["blocks"] });
       void queryClient.invalidateQueries({ queryKey: ["conversation"] });
-    },
-  });
-}
-
-/* ---------- 头衔 ---------- */
-
-export function useMyTitles(enabled: boolean) {
-  return useQuery<MyTitlesResponse>({
-    queryKey: ["my-titles"],
-    queryFn: () => apiGet<MyTitlesResponse>("/api/users/me/titles"),
-    enabled,
-  });
-}
-
-export function useAdminTitles(enabled: boolean) {
-  return useQuery<AdminTitlesResponse>({
-    queryKey: ["admin-titles"],
-    queryFn: () => apiGet<AdminTitlesResponse>("/api/admin/titles"),
-    enabled,
-  });
-}
-
-export function useCreateTitle() {
-  const queryClient = useQueryClient();
-  return useMutation<TitleItem, unknown, {
-    slug: string;
-    name: string;
-    description?: string;
-    minPosts: number;
-    minLikes: number;
-    minDays: number;
-    priority: number;
-    isActive: boolean;
-  }>({
-    mutationFn: (input) => apiSend("POST", "/api/admin/titles", input),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["admin-titles"] });
-      void queryClient.invalidateQueries({ queryKey: ["my-titles"] });
-    },
-  });
-}
-
-export function useUpdateTitle() {
-  const queryClient = useQueryClient();
-  return useMutation<TitleItem, unknown, { id: string } & Partial<{
-    slug: string;
-    name: string;
-    description: string | null;
-    minPosts: number;
-    minLikes: number;
-    minDays: number;
-    priority: number;
-    isActive: boolean;
-  }>>({
-    mutationFn: ({ id, ...patch }) => apiSend("PATCH", "/api/admin/titles/" + id, patch),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["admin-titles"] });
-      void queryClient.invalidateQueries({ queryKey: ["my-titles"] });
-    },
-  });
-}
-
-export function useDeleteTitle() {
-  const queryClient = useQueryClient();
-  return useMutation<{ id: string }, unknown, string>({
-    mutationFn: (id) => apiSend("DELETE", "/api/admin/titles/" + id),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["admin-titles"] });
-      void queryClient.invalidateQueries({ queryKey: ["my-titles"] });
     },
   });
 }

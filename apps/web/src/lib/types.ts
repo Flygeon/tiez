@@ -1,10 +1,6 @@
 /**
- * API 响应在前端的形状。
- *
- * 这些类型是手写的，不是从 apps/api 导入的 —— 两个应用之间只有 HTTP 契约，
- * 直接 import 服务端类型会把构建期耦合起来：服务端改一个字段名，
- * 前端构建就红，而运行时的兼容与否反而看不出来。
- * 契约变了就该改这里，改不动说明这是破坏性变更，需要新版本端点。
+ * API 响应类型。逐步迁往 packages/shared（@tiez/shared，前后端共用、后端 satisfies 校验）；
+ * 尚未迁的仍手写在这里，契约变更改这里。不从 apps/api 直接导入，避免构建期耦合。
  */
 
 export interface Board {
@@ -16,44 +12,33 @@ export interface Board {
   threadCount: number;
 }
 
-export interface ThreadTag {
-  slug: string;
-  name: string;
-}
-
-export interface ThreadAuthor {
-  handle: string;
-  displayName: string;
-  /** 头像地址；可能是站内上传路径，也可能是外链。没设置时为 null。 */
-  avatarUrl?: string | null;
-  /** 自动解锁的头衔名。没到任何门槛时为 null。 */
-  title: string | null;
-}
-
-/** 主题类型：讨论 / 提问 / 公告 / 投票。只有提问帖能采纳答案。 */
-export type ThreadKind = "discussion" | "question" | "announcement" | "poll";
-
-export interface ThreadListItem {
-  id: string;
-  title: string;
-  /** 主题状态。「锁定」时页面要显示提示，维护者菜单的文案也随之变化。 */
-  status: "open" | "locked" | "archived";
-  kind: ThreadKind;
-  isPinned: boolean;
-  isFeatured: boolean;
-  isSolved: boolean;
-  /** 被采纳楼层的 id。未解决时为 null，所以和 isSolved 是冗余的——留两个是因为标最佳答案必须有 id。 */
-  solvedPostId: string | null;
-  postCount: number;
-  viewCount: number;
-  /** ISO 8601 UTC */
-  lastPostedAt: string;
-  /** ISO 8601 UTC */
-  createdAt: string;
-  board: { slug: string; name: string };
-  author: ThreadAuthor;
-  tags: ThreadTag[];
-}
+/** 已迁到 @tiez/shared 的接口类型：后端按同一份 satisfies 校验，这里只转出，别处照旧从 @/lib/types 引 */
+import type { ProfilePost, ProfileThread, ThreadKind, ThreadListItem } from "@tiez/shared";
+export type {
+  ActivityItem,
+  ActivityResponse,
+  FollowTopicsResponse,
+  LeaderboardEntry,
+  LeaderboardRange,
+  LeaderboardResponse,
+  NotifyPrefKind,
+  NotifyPrefsResponse,
+  ProfilePost,
+  ProfileThread,
+  PushKeyResponse,
+  ShopCodeItem,
+  ShopEffect,
+  ShopItem,
+  ShopPurchaseInput,
+  ShopPurchaseResponse,
+  ShopResponse,
+  ThreadAuthor,
+  ThreadKind,
+  ThreadListItem,
+  ThreadPickResponse,
+  ThreadTag,
+} from "@tiez/shared";
+import type { ThreadAuthor } from "@tiez/shared";
 
 export interface BoardsResponse {
   boards: Board[];
@@ -63,6 +48,7 @@ export interface ThreadsResponse {
   threads: ThreadListItem[];
   nextCursor: string | null;
 }
+
 
 export interface PostAuthor extends ThreadAuthor {
   role: string;
@@ -90,9 +76,14 @@ export interface ReactionSummary {
 export interface Post {
   id: string;
   floor: number;
+  /** 服务端渲染并清洗后的 HTML，直接展示 */
   bodyHtml: string;
+  /** 用户写的 Markdown 原文，编辑框回填用 */
+  bodyMd: string;
   state: PostState;
   isThreadAuthor: boolean;
+  /** 作者被当前登录者屏蔽：折叠显示 */
+  authorBlocked?: boolean;
   /** ISO 8601 UTC */
   createdAt: string;
   /** ISO 8601 UTC */
@@ -102,12 +93,7 @@ export interface Post {
   replyTo: PostReference | null;
   quote: QuoteReference | null;
   reaction: ReactionSummary;
-  /**
-   * 能不能改 / 能不能删由服务端算好。
-   *
-   * 前端不重算一遍规则（作者本人、维护者、首楼不可删……）：
-   * 重算一次就多一份会漂移的判断，而按钮显隐本来就不承担安全职责。
-   */
+  /** 能不能改/删由服务端算好，前端不重算规则，按钮显隐不承担安全职责 */
   canEdit: boolean;
   canDelete: boolean;
   /** 这一层收到的打赏，最新在前。没人打赏时是空数组。 */
@@ -149,24 +135,63 @@ export interface PollPayload {
   revealed: boolean;
 }
 
+export interface LotteryPayload {
+  prize: string;
+  winnerCount: number;
+  entryCount: number;
+  joined: boolean;
+  drawnAt: string | null;
+  winners: Array<{ handle: string; displayName: string }>;
+  canDraw: boolean;
+}
+
 export interface ThreadDetailResponse {
   thread: ThreadListItem;
   poll: PollPayload | null;
+  lottery?: LotteryPayload | null;
+  minTrustLevel?: number;
+  gateLocked?: boolean;
   /** 当前登录者在**这个板块**里的维护权（板块版主的角色仍是 member）。 */
   canModerate: boolean;
+  bookmarked?: boolean;
   posts: Post[];
+  hasMorePosts?: boolean;
+  nextPostCursor?: number | null;
   viewer: ThreadViewer | null;
 }
 
+export interface BookmarkItem {
+  threadId: string;
+  threadNumber: number;
+  title: string;
+  postCount: number;
+  viewCount: number;
+  lastPostedAt: string;
+  bookmarkedAt: string;
+  board: { slug: string; name: string };
+  author: { handle: string; displayName: string };
+}
+
+export interface BookmarksResponse {
+  bookmarks: BookmarkItem[];
+}
+
+export interface ThreadPostsResponse {
+  posts: Post[];
+  hasMorePosts: boolean;
+  nextPostCursor: number | null;
+}
+
 export type ThreadSort = "recent" | "newest" | "most_replied";
-export type ThreadFilter = "all" | "featured" | "solved";
+export type ThreadFilter = "all" | "featured" | "solved" | "following";
 
 /** GET /api/auth/me 与注册、登录返回的用户。未登录时 me 返回 user: null。 */
 export interface SessionUser {
   id: string;
   handle: string;
   displayName: string;
-  email?: string;
+  /** null = 还没绑定邮箱。 */
+  email?: string | null;
   bio?: string | null;
   avatarUrl?: string | null;
   role: string;
@@ -174,12 +199,12 @@ export interface SessionUser {
   trustLevel: number;
   /** 邮箱是否已验证。没配邮件通道时注册即视为已验证。 */
   emailVerified: boolean;
+  emailNotify?: boolean;
   /** 已提交待确认的新邮箱；null = 没有正在进行的改邮箱流程。 */
   pendingEmail: string | null;
   /** 有没有设过密码。OAuth 建出来的账号没有，设置页据此决定要不要显示改密码。 */
   hasPassword: boolean;
   capabilities: string[];
-  title: UserTitle | null;
 }
 
 export interface MeResponse {
@@ -219,6 +244,7 @@ export interface PasskeySummary {
 /** POST /api/threads 的响应。 */
 export interface CreatedThreadResponse {
   threadId: string;
+  threadNumber: number;
   postId: string;
   floor: number;
 }
@@ -226,7 +252,7 @@ export interface CreatedThreadResponse {
 export interface CreateThreadInput {
   boardId: string;
   title: string;
-  bodyHtml: string;
+  bodyMd: string;
   tags: string[];
   kind?: ThreadKind;
   /** 只有投票帖有值，顺序即展示顺序。 */
@@ -235,7 +261,7 @@ export interface CreateThreadInput {
 }
 
 export interface CreatePostInput {
-  bodyHtml: string;
+  bodyMd: string;
   replyToId?: string | null;
   quotePostId?: string | null;
 }
@@ -251,11 +277,9 @@ export type SearchSort = "relevance" | "newest";
 
 export interface SearchResultItem {
   id: string;
+  number: number;
   title: string;
-  /**
-   * 带 <mark> 的片段，服务端已转义。
-   * 前端直接 dangerouslySetInnerHTML —— 再转义一次会把尖括号变成可见文本。
-   */
+  /** 带 <mark> 的片段服务端已转义，前端直接 dangerouslySetInnerHTML */
   highlight: string;
   postCount: number;
   viewCount: number;
@@ -270,19 +294,9 @@ export interface SearchResultItem {
   rank: number;
 }
 
-export interface EntrySearchItem {
-  id: string;
-  slug: string;
-  title: string;
-  highlight: string;
-  updatedAt: string;
-  rank: number;
-}
-
 export interface SearchResponse {
   results: SearchResultItem[];
-  /** 只在第一页返回：条目是少量稳定文档，翻页时不再重复带。 */
-  entries: EntrySearchItem[];
+  users?: Array<{ handle: string; displayName: string }>;
   nextCursor: string | null;
   total: number | null;
 }
@@ -295,7 +309,15 @@ export interface SuggestResponse {
 
 /* ---------- 通知与订阅 ---------- */
 
-export type NotifyKind = "reply" | "mention" | "thread_post" | "badge" | "moderation";
+export type NotifyKind =
+  | "reply"
+  | "mention"
+  | "thread_post"
+  | "badge"
+  | "moderation"
+  | "reward"
+  | "follow"
+  | "watched";
 
 export interface NotificationItem {
   id: string;
@@ -303,7 +325,7 @@ export interface NotificationItem {
   isRead: boolean;
   createdAt: string;
   actor: { handle: string; displayName: string; avatarUrl?: string | null } | null;
-  thread: { id: string; title: string } | null;
+  thread: { id: string; number: number; title: string } | null;
   post: { id: string; floor: number } | null;
 }
 
@@ -348,7 +370,7 @@ export interface ReportItem {
   reporter: { handle: string; displayName: string };
   handler: { handle: string } | null;
   post: { id: string; floor: number } | null;
-  thread: { id: string; title: string } | null;
+  thread: { id: string; number: number; title: string } | null;
 }
 
 export interface ReportsResponse {
@@ -391,57 +413,6 @@ export interface PresenceResponse {
   online: string[];
 }
 
-/* ---------- 条目 ---------- */
-
-export type EntryStatus = "draft" | "published" | "archived";
-
-export interface EntryItem {
-  id: string;
-  slug: string;
-  title: string;
-  status: EntryStatus;
-  version: number;
-  createdAt: string;
-  updatedAt: string;
-  author: { handle: string; displayName: string; avatarUrl?: string | null };
-}
-
-export interface EntryBacklink {
-  sourceType: "entry" | "post";
-  label: string;
-  href: string;
-}
-
-export interface EntryDetail extends EntryItem {
-  bodyHtml: string;
-  sources: Array<{ id: string; title: string; note: string | null }>;
-  backlinks: EntryBacklink[];
-  canEdit: boolean;
-}
-
-export interface EntriesResponse {
-  entries: EntryItem[];
-  nextCursor: string | null;
-}
-
-export interface EntryRevisionsResponse {
-  revisions: Array<{
-    version: number;
-    title: string;
-    createdAt: string;
-    editor: { handle: string };
-  }>;
-}
-
-export interface CreateEntryInput {
-  slug: string;
-  title: string;
-  bodyHtml: string;
-  status?: "draft" | "published";
-  sourceThreadIds?: string[];
-}
-
-
 /* ---------- 管理后台 ---------- */
 
 export type UserRole = "member" | "veteran" | "moderator" | "admin";
@@ -450,9 +421,11 @@ export type AdminUserStatus = "active" | "suspended" | "deleted";
 
 export interface AdminUserItem {
   id: string;
+  /** 会员编号，注册顺序，从 1 开始。 */
+  memberNo: number;
   handle: string;
   displayName: string;
-  email: string;
+  email: string | null;
   role: UserRole;
   status: AdminUserStatus;
   trustLevel: number;
@@ -534,10 +507,7 @@ export interface ThreadPatchResponse {
 
 /* ---------- 站点设置与后台权限 ---------- */
 
-/**
- * secret 与 string 的差别只在「存法」与「回显」：值加密落库，
- * 接口回的是 "" 加一个状态，前端据此显示「已配置，留空表示不修改」。
- */
+/** secret 与 string 的差别只在存法与回显：值加密落库，接口回 "" 加状态 */
 export type SiteSettingType = "string" | "boolean" | "integer" | "enum" | "secret";
 export type SiteSettingValue = string | boolean | number;
 
@@ -575,6 +545,8 @@ export interface SiteSettingDefinition {
   requiresRestart?: boolean;
   /** 由专门编辑器维护、不进通用表单的项。 */
   hidden?: boolean;
+  /** 只在另一项取到指定值时显示（邮件通道选 SMTP 才露 SMTP 参数）。 */
+  visibleWhen?: { key: string; equals: string };
 }
 
 export interface SiteSettingCategory {
@@ -631,6 +603,8 @@ export interface PublicConfig {
   footerScope: "all" | "home" | "off";
   /** 版权署名；留空时前端用 siteTitle。 */
   footerCopyright: string;
+  /** 首页要不要显示右侧栏；false 时主列表铺满整宽。 */
+  railVisible: boolean;
   /** 顶栏左侧的可定制导航菜单（JSON 字符串），前端解析后渲染。 */
   navMenu: string;
   registrationMode: RegistrationMode;
@@ -782,9 +756,24 @@ export interface TrustRuleGroup {
   conditions: TrustCondition[];
 }
 
+export interface TrustLevelLimits {
+  postIntervalMinutes: number;
+  dailyThreadLimit: number;
+  maxExternalLinks: number;
+  maxImagesPerPost: number;
+  dailyLikeLimit: number;
+  dmMode: "reply_only" | "all";
+  canJoinLottery: boolean;
+  canCreateLottery: boolean;
+  maxReadGateLevel: number;
+}
+
 export interface TrustRuleItem {
   level: number;
   name: string;
+  description?: string;
+  minPoints?: number;
+  limits?: TrustLevelLimits;
   groups: TrustRuleGroup[];
   /** 已经到过这一级的人数。 */
   reached: number;
@@ -911,29 +900,44 @@ export interface MetricsSeries {
 /* ---------- 成员 ---------- */
 
 export interface PublicProfile {
+  /** 会员编号，注册顺序，从 1 开始。 */
+  memberNo: number;
   handle: string;
   displayName: string;
   bio: string | null;
   avatarUrl: string | null;
   role: string;
   trustLevel: number;
-  /** 头衔名（服务端只给名字，资料页不需要门槛数字）。 */
-  title: string | null;
   createdAt: string;
   lastSeenAt: string | null;
-  stats: { threads: number; posts: number; receivedLikes: number };
+  stats: {
+    threads: number;
+    posts: number;
+    receivedLikes: number;
+    followers: number;
+    following: number;
+  };
+  /** 当前登录者是否已关注；未登录或看自己时为 null。 */
+  viewerFollows: boolean | null;
 }
 
-export interface ProfileThread {
-  id: string;
-  title: string;
-  postCount: number;
-  isSolved: boolean;
-  lastPostedAt: string;
+export interface FollowUser {
+  handle: string;
+  displayName: string;
+  avatarUrl: string | null;
+  followedAt: string;
+}
+
+export interface FollowListResponse {
+  users: FollowUser[];
 }
 
 export interface ProfileThreadsResponse {
   threads: ProfileThread[];
+}
+
+export interface ProfilePostsResponse {
+  posts: ProfilePost[];
 }
 
 export interface MetricsBoards {
@@ -1010,31 +1014,7 @@ export interface AuditOverview {
   cutoff: string;
 }
 
-/* ---------- 头衔与权限组 ---------- */
-
-export interface UserTitle {
-  id: string;
-  slug: string;
-  name: string;
-}
-
-export interface TitleItem extends UserTitle {
-  description: string | null;
-  minPosts: number;
-  minLikes: number;
-  minDays: number;
-  priority: number;
-  isActive: boolean;
-}
-
-export interface MyTitlesResponse {
-  current: UserTitle | null;
-  available: TitleItem[];
-}
-
-export interface AdminTitlesResponse {
-  titles: TitleItem[];
-}
+/* ---------- 权限组 ---------- */
 
 export interface GroupPermissionDefinition {
   key: string;
@@ -1120,4 +1100,41 @@ export interface BlocksResponse {
 
 export interface UnreadMessagesResponse {
   unread: number;
+}
+
+/** 站点总量。公开端点，不含任何个人数据。 */
+export interface SiteStats {
+  threads: number;
+  posts: number;
+  members: number;
+}
+
+/** 首页右栏的热门标签。threadCount 是现算的，不是 tags.usage_count。 */
+export interface PopularTag {
+  slug: string;
+  name: string;
+  threadCount: number;
+}
+
+export interface PopularTagsResponse {
+  tags: PopularTag[];
+}
+
+/** 标签页的标题数据。threadCount 与热门标签一样是现算的。 */
+export interface TagInfo extends PopularTag {}
+
+export interface TagInfoResponse {
+  tag: TagInfo;
+}
+
+/** 首页右栏的活跃成员。活跃 = 近 30 天发出的可见楼层数，不是「打开过页面」。 */
+export interface ActiveMember {
+  handle: string;
+  displayName: string;
+  avatarUrl: string | null;
+  postCount: number;
+}
+
+export interface ActiveMembersResponse {
+  members: ActiveMember[];
 }

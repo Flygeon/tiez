@@ -16,7 +16,6 @@ import {
   TooltipTrigger,
 } from "@flygeon/design-system";
 import {
-  BookOpen,
   Boxes,
   Brain,
   CircleCheckBig,
@@ -24,7 +23,6 @@ import {
   Database,
   FileText,
   Gauge,
-  GitBranch,
   KeyRound,
   Layers,
   MessageSquareText,
@@ -91,15 +89,6 @@ const CAPABILITIES: Capability[] = [
     icon: <ShieldCheck />,
     status: "core",
     notes: ["所有治理动作写不可篡改的审计日志", "隐藏内容保留原文供复审", "举报的处置结果回告举报人"],
-  },
-  {
-    id: "wiki",
-    code: "C-06",
-    title: "知识沉淀：从帖子到条目",
-    detail: "把高价值主题提升为「条目」，可协作编辑，保留修订历史。",
-    icon: <BookOpen />,
-    status: "planned",
-    notes: ["帖子与条目是两种内容，不做隐式转换", "条目支持 [[双链]] 与反向索引", "修订历史可逐版对比"],
   },
   {
     id: "editor",
@@ -292,7 +281,6 @@ export function CapabilitiesScreen() {
                   ["Pagination", "列表分页缺统一形态，别让每个页面自己写", <Layers key="p" />],
                   ["Breadcrumb", "详情页导航目前是手拼的 span 序列", <Compass key="b" />],
                   ["Reaction", "点赞/表情反应，落库结构比 UI 更关键", <Gauge key="r" />],
-                  ["WikiLink", "[[双链]] 的渲染与悬停预览", <GitBranch key="w" />],
                   ["Mention", "@提及的解析、补全与渲染", <KeyRound key="m" />],
                   ["RelativeTime", "相对时间格式化的单一入口", <Gauge key="t" />],
                   ["InfiniteScroll", "或「加载更早」，二选一，不要两套并存", <Brain key="i" />],

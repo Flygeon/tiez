@@ -17,7 +17,6 @@ import {
   setGroupMembers,
   updateGroup,
 } from "./groups-service.ts";
-import { createTitle, deleteTitle, getTitles, updateTitle } from "./titles-service.ts";
 import {
   createTrustRule,
   deleteTrustRule,
@@ -123,21 +122,6 @@ const groupMembersSchema = z.object({
   userIds: z.array(z.string().uuid("成员不存在")).max(500),
 });
 
-const titleCreateSchema = z.object({
-  slug: slugRule,
-  name: z.string().trim().min(1).max(24),
-  description: z.string().trim().max(120).nullable().default(null),
-  minPosts: z.number().int().min(0).max(1000000).default(0),
-  minLikes: z.number().int().min(0).max(1000000).default(0),
-  minDays: z.number().int().min(0).max(36500).default(0),
-  priority: z.number().int().min(0).max(1000).default(0),
-  isActive: z.boolean().default(true),
-});
-
-const titlePatchSchema = titleCreateSchema
-  .partial()
-  .refine((value) => Object.keys(value).length > 0, "没有要修改的内容");
-
 const boardCreateSchema = z.object({
   slug: z.string().trim().min(2).max(32),
   name: z.string().trim().min(1).max(64),
@@ -164,20 +148,14 @@ const grantsSchema = z.object({ grants: z.array(z.string()) });
 
 const suspensionSchema = z.object({ suspended: z.boolean() });
 
-/**
- * 邀请码创建。maxUses = 0 表示不限次数，与数据库默认值 1 是两回事，所以显式可选。
- * expiresInDays 传 null 表示永不过期（与「不传」同义，写出来更清楚）。
- */
+/** 邀请码 maxUses=0 表示不限次数（与数据库默认 1 不同），expiresInDays 传 null 表示永不过期。 */
 const invitationCreateSchema = z.object({
   note: z.string().trim().max(200, "备注最多 200 个字符").optional(),
   maxUses: z.number().int().min(0).max(1000).optional(),
   expiresInDays: z.number().int().min(1).max(3650).nullable().optional(),
 });
 
-/**
- * 标签改名。slug 与 name 都可选，但至少给一个 —— 空请求返回 200 会让人以为改成功了。
- * slug 限制为小写字母数字与连字符，与板块同一套形状，避免出现不能进 URL 的字符。
- */
+/** 标签改名 name/slug 至少给一个，slug 与板块同一套小写字母数字与连字符。 */
 const tagPatchSchema = z
   .object({
     name: z.string().trim().min(1).max(32).optional(),
@@ -193,17 +171,7 @@ const tagPatchSchema = z
 
 const tagMergeSchema = z.object({ targetId: z.string().uuid("目标标签不存在") });
 
-/**
- * 管理后台端点。
- *
- * 两层判定：
- *   1. 本插件挂的 preHandler 按「路由 → 权限」统一拦一道（未登记的路由 fail-closed）；
- *   2. service 里再按各自权限判一次。
- *
- * 为什么两层都留：钩子是唯一的放行点，但它依赖「路由前缀能正确映射到权限」；
- * 一旦有人把某个后台接口挂到别的插件下，钩子就管不到了。service 里的判定
- * 跟着函数走，换个入口也仍然在。
- */
+/** 后台端点两层判定：preHandler 按路由→权限拦一道（未登记 fail-closed），service 再判一次作纵深防御。 */
 export async function adminRoutes(app: FastifyInstance): Promise<void> {
   app.addHook("preHandler", async (request) => {
     const user = await requireUser(request);
@@ -267,18 +235,13 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     return patchBoard(user, request.params.id, input, request.ip);
   });
 
-  /**
-   * 删板块。boardId 是路径参数，权限由 /api/admin/boards 前缀映射到 admin:boards。
-   */
+  /** 删板块：boardId 是路径参数，权限由 /api/admin/boards 前缀映射到 admin:boards。 */
   app.delete<{ Params: { id: string } }>("/api/admin/boards/:id", async (request) => {
     const user = await requireUser(request);
     return deleteBoard(user, request.params.id, request.ip);
   });
 
-  /**
-   * 板块版主：GET 带回候选成员（带 ?q= 搜索），PUT 整组替换。
-   * 与删板块同属 admin:boards —— 指定谁能管这个板块，是板块设置的一部分。
-   */
+  /** 板块版主 GET 带 ?q= 候选、PUT 整组替换，同属 admin:boards。 */
   app.get<{ Params: { id: string }; Querystring: { q?: string } }>(
     "/api/admin/boards/:id/moderators",
     async (request) => {
@@ -304,12 +267,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     return patchTag(user, request.params.id, input, request.ip);
   });
 
-  /**
-   * 合并：把 /tags/:id 合并进 body.targetId。
-   *
-   * 用 POST 而不是 PUT：这不是「把资源设成目标」，而是一次有副作用的操作
-   * （删掉一个标签、改写几十条主题的关系）。
-   */
+  /** 合并用 POST 不用 PUT：这不是把资源设成目标，而是删标签、改写主题关系的有副作用操作。 */
   app.post<{ Params: { id: string } }>("/api/admin/tags/:id/merge", async (request) => {
     const user = await requireUser(request);
     const input = tagMergeSchema.parse(request.body);
@@ -329,12 +287,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     return updateSettings(user, input.values, request.ip);
   });
 
-  /**
-   * 导出站点配置。
-   *
-   * 响应体不含任何密钥：secrets 里只有「已配置/未配置」的状态。
-   * 一份能直接贴进 issue 的配置文件，比一份藏了密文的文件安全得多。
-   */
+  /** 导出配置不含任何密钥，secrets 里只有已配置/未配置状态。 */
   app.get("/api/admin/settings/export", async (request, reply) => {
     const user = await requireUser(request);
     await assertAdminPrivilege(user, "admin:settings");
@@ -379,13 +332,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     return revokeInvitationCode(user, request.params.id, request.ip);
   });
 
-  /**
-   * 审计日志：查看与清理。
-   *
-   * 这两条路径**不登记**在 privileges.ts 的 privilegeForPath 里，
-   * 于是 preHandler 的兜底规则生效：只有 role = admin 能进。
-   * 有意为之 —— 谁能删日志，不能由「谁能禁言」推导出来。
-   */
+  /** 审计日志两条路径不登记在 privilegeForPath，preHandler 兜底只放持 admin:privileges 的人。 */
   app.get("/api/admin/audit", async (request) => {
     const user = await requireUser(request);
     return getAuditOverview(user);
@@ -429,34 +376,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     return setGroupMembers(user, request.params.id, input.userIds, request.ip);
   });
 
-  app.get("/api/admin/titles", async (request) => {
-    const user = await requireUser(request);
-    return getTitles(user);
-  });
-
-  app.post("/api/admin/titles", async (request) => {
-    const user = await requireUser(request);
-    const input = titleCreateSchema.parse(request.body);
-    return createTitle(user, input, request.ip);
-  });
-
-  app.patch<{ Params: { id: string } }>("/api/admin/titles/:id", async (request) => {
-    const user = await requireUser(request);
-    const input = titlePatchSchema.parse(request.body);
-    return updateTitle(user, request.params.id, input, request.ip);
-  });
-
-  app.delete<{ Params: { id: string } }>("/api/admin/titles/:id", async (request) => {
-    const user = await requireUser(request);
-    return deleteTitle(user, request.params.id, request.ip);
-  });
-
-  /**
-   * 信任等级的规则。
-   *
-   * 条件组在库里是 JSON，这里用 zod 只校验形状，取值范围与重复项的检查
-   * 交给 service —— 那些规则需要知道「第几级第几组」，报错才说得清楚。
-   */
+  /** 信任等级条件组在库里是 JSON，zod 只校验形状，取值范围与重复项检查交给 service。 */
   const trustConditionSchema = z.object({
     type: z.enum([
       "post_count",
@@ -470,13 +390,33 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     value: z.number(),
   });
   const trustGroupsSchema = z.array(z.object({ conditions: z.array(trustConditionSchema) }));
+  const limitsSchema = z
+    .object({
+      postIntervalMinutes: z.number().int().min(0).max(1440).optional(),
+      dailyThreadLimit: z.number().int().min(0).max(10000).optional(),
+      maxExternalLinks: z.number().int().min(0).max(1000).optional(),
+      maxImagesPerPost: z.number().int().min(0).max(1000).optional(),
+      dailyLikeLimit: z.number().int().min(0).max(10000).optional(),
+      dmMode: z.enum(["reply_only", "all"]).optional(),
+      canJoinLottery: z.boolean().optional(),
+      canCreateLottery: z.boolean().optional(),
+      maxReadGateLevel: z.number().int().min(0).max(100).optional(),
+    })
+    .optional();
+
   const trustRuleSchema = z.object({
     level: z.number().int().min(1).max(100),
     name: z.string().trim().min(1, "等级名称不能为空").max(24, "等级名称最多 24 个字"),
-    groups: trustGroupsSchema,
+    description: z.string().trim().max(120).optional(),
+    minPoints: z.number().int().min(0).max(10000000).default(0),
+    limits: limitsSchema,
+    groups: trustGroupsSchema.optional().default([]),
   });
   const trustPatchSchema = z.object({
     name: z.string().trim().min(1).max(24).optional(),
+    description: z.string().trim().max(120).optional(),
+    minPoints: z.number().int().min(0).max(10000000).optional(),
+    limits: limitsSchema,
     groups: trustGroupsSchema.optional(),
   });
 

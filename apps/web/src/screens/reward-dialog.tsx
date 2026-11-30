@@ -17,13 +17,7 @@ import { ApiError } from "@/lib/api";
 import { usePublicConfig } from "@/features/search/queries";
 import { useRewardPost } from "@/features/currency/queries";
 
-/**
- * 打赏弹窗。
- *
- * 金额与留言一起提交 —— 分成两步「先选钱再写话」在打赏这种小动作上是多余的摩擦。
- * 上下限来自公开配置：后端也是同一套数字，前端提前挡住超范围的输入，
- * 只是不想让人白填一遍再被拒。
- */
+/** 金额与留言一起提交；上下限来自公开配置，前端提前挡住只是不让人白填，服务端同一套数字 */
 export function RewardDialog({
   postId,
   handle,
@@ -111,11 +105,7 @@ export function RewardDialog({
   );
 }
 
-/**
- * 一层的打赏记录。
- *
- * 只在有人打赏过时渲染：给每一层都挂一行「还没有打赏」会让页面满是空话。
- */
+/** 只在有人打赏过时渲染：每层挂一行「还没有打赏」会让页面满是空话 */
 export function PostRewardList({
   rewards,
 }: {

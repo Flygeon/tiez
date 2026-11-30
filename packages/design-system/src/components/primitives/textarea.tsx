@@ -13,8 +13,7 @@ export const Textarea = React.forwardRef<
       "transition-[border-color,box-shadow] duration-[var(--duration-fast)] ease-[var(--ease-out-quad)]",
       "placeholder:text-subtle-foreground",
       "hover:border-border-strong",
-      // See input.tsx: press clears the resting shadow rather than the border,
-      // because `active:` wins over `focus-visible:` at equal specificity.
+      // 见 input.tsx：按压清阴影不动边框，因为 active 在同权重时胜出 focus-visible
       "active:shadow-none",
       "focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
       "disabled:cursor-not-allowed disabled:opacity-50",

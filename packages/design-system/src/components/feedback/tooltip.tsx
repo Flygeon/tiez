@@ -4,23 +4,7 @@ import { cn } from "../../lib/utils";
 
 export const TooltipProvider = TooltipPrimitive.Provider;
 
-/**
- * Radix closes a tooltip on `pointerdown` and again on `click`, and it flags
- * the trigger as "pointer down" so the focus that follows does not reopen it.
- * Clicking a trigger therefore makes the tooltip vanish, and it stays gone
- * until the pointer leaves and re-enters — on a touch screen it never appears
- * at all, since hover is the only way in.
- *
- * `openOnClick` opts a tooltip into click activation. Rather than fight the
- * dismissal Radix performs on pointerdown, the trigger records whether the
- * tooltip was open *at* pointerdown and then commits the opposite on click.
- * That is order-independent: it produces the same result whether or not Radix
- * closed the tooltip in between.
- *
- * After a click-to-close the pointer is still parked on the trigger, where any
- * movement would reopen it. `clickClosedRef` blocks that reopen until the
- * pointer leaves.
- */
+/** Radix 在 pointerdown/click 各关一次，openOnClick 记录按下前开态再取反，clickClosedRef 挡住关闭后的 hover 重开 */
 export interface TooltipProps
   extends React.ComponentPropsWithoutRef<typeof TooltipPrimitive.Root> {
   /** Open on click (and close on a second click) in addition to hover. */
@@ -47,8 +31,7 @@ export function Tooltip({
   ...props
 }: TooltipProps) {
   const [uncontrolled, setUncontrolled] = React.useState(defaultOpen);
-  // Mirrors the last value this component committed: the click handler runs
-  // before React re-renders, so it must not read state from its closure.
+  // 镜像本组件最后提交的值：click 处理器先于重渲染，不能读闭包里的 state
   const openRef = React.useRef(open ?? defaultOpen);
   const capturedRef = React.useRef(false);
   // Set while a click has closed the tooltip and the pointer has not left.
@@ -92,25 +75,7 @@ export function Tooltip({
     [commit],
   );
 
-  /**
-   * Always run Radix in controlled mode.
-   *
-   * Radix decides "controlled vs uncontrolled" with `prop !== undefined`
-   * (react-use-controllable-state). Uncontrolled mode looks tempting, but it
-   * defers the open notification: the state change is reported from a `useEffect`
-   * *after* the content has mounted, and that notification dispatches
-   * `TOOLTIP_OPEN` on `document`. Every `TooltipContent` listens for that event
-   * to close its siblings — so the tooltip that just opened also closes itself
-   * one tick later. Measured in Preact: `onOpenChange(true)` immediately
-   * followed by `onOpenChange(false)`, both from the same effect flush, with no
-   * pointer, click, scroll or focus event in between.
-   *
-   * Controlled mode sidesteps it: the notification fires synchronously inside
-   * the pointer handler, before the content exists, so there is no listener to
-   * hear it yet. That means we must also own the write-back — without
-   * `onOpenChange` wired to `commit`, our state never changes and hover would
-   * never open anything.
-   */
+  /** 必须受控：非受控的开态通知延到 useEffect 才发 TOOLTIP_OPEN，刚打开的气泡会被兄弟关闭逻辑一并关掉 */
   return (
     <TooltipClickContext.Provider value={clickContext}>
       <TooltipPrimitive.Root

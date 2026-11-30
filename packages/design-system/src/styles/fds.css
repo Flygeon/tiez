@@ -1,32 +1,11 @@
 @import "tailwindcss";
 
-/*
- * Self-hosted JetBrains Mono (variable, 100–800). Ships with the package so
- * every consumer gets identical code rendering without a CDN request.
- * The family name registered by @fontsource-variable is "JetBrains Mono Variable".
- */
-@import "@fontsource-variable/jetbrains-mono/wght.css";
-
-/*
- * Tailwind v4 runs automatic content detection from the *consuming app's*
- * root. A package living in a sibling workspace folder is therefore invisible
- * to it, and every utility used only inside the package (flex-col, min-w-0,
- * shrink-0, aspect-[3/2], …) silently fails to generate — cards collapse into
- * vertical slivers while the rest of the page looks fine.
- *
- * Declaring the package's own sources fixes it for every consumer, and keeps
- * the guarantee that ships with the package rather than each app's config.
- */
+/* Tailwind v4 只在消费方应用根目录做内容探测，包内独用的 utilities 会静默不生成，故声明本包源码 */
 @source "../**/*.{ts,tsx}";
 
 @custom-variant dark (&:is(.dark *));
 
-/* ============================================================
-   Motion keyframes — Sidebar shell
-   Kept here (not in @theme) because Tailwind v4 only emits @keyframes
-   for --animate-* variables that are actually referenced by a utility;
-   the sidebar uses raw animations with staggered per-item delays.
-   ============================================================ */
+/* ---- 侧栏关键帧：v4 只为被工具类引用的 --animate-* 生成 @keyframes，侧栏用裸动画加逐项延迟，故写在这里 ---- */
 @keyframes fds-sidebar-slide-in {
   from { transform: translateX(-100%); opacity: 0; }
   to   { transform: translateX(0);     opacity: 1; }
@@ -39,10 +18,7 @@
   from { transform: translateX(-0.375rem); opacity: 0; }
   to   { transform: translateX(0);          opacity: 1; }
 }
-/* No translateY here: the bar is centred with Tailwind's -translate-y-1/2,
-   which in v4 emits the standalone `translate` property. That property is
-   applied *before* `transform`, so repeating translateY(-50%) in the keyframe
-   doubled the offset and pushed the bar out of the item. */
+/* 关键帧不重复 translateY(-50%)：-translate-y-1/2 写独立属性 translate，先于 transform 应用，重复会翻倍偏移 */
 @keyframes fds-sidebar-accent-in {
   from { transform: scaleY(0); }
   to   { transform: scaleY(1); }
@@ -52,12 +28,11 @@
   to   { transform: scale(1); opacity: 1; }
 }
 
-/* ============================================================
-   Component entrance / exit
-   Declared next to the sidebar ones for the same reason: they are
-   consumed through --animate-* (see @theme), but keeping the raw
-   @keyframes here makes the easing/offsets auditable in one place.
-   ============================================================ */
+/* ---- 组件入场/出场：经 @theme 的 --animate-* 消费，关键帧留在同一处便于核对缓动与偏移 ---- */
+@keyframes fds-hold {
+  from { visibility: visible; }
+  to   { visibility: visible; }
+}
 @keyframes fds-fade-in {
   from { opacity: 0; }
   to   { opacity: 1; }
@@ -66,15 +41,7 @@
   from { opacity: 1; }
   to   { opacity: 0; }
 }
-/* Overlay panels: a hair of scale plus fade. 0.96 is enough to read as
-   "coming forward" without the text visibly reflowing.
-   
-   Animates `transform` on the panel itself, which owns no other transform:
-   Radix applies its positioning transform to the popper *wrapper*, and the
-   className lands on the panel inside it, so the two never collide. (A
-   standalone `scale` keyframe was measured against this and behaves
-   identically — no need to revisit. The jitter reported from dropdowns and
-   selects comes from the trigger squashing under `:active`, not from here.) */
+/* 面板自身没有别的 transform，Radix 的定位 transform 打在 popper 外层包裹上，两者不冲突 */
 @keyframes fds-pop-in {
   from { opacity: 0; transform: scale(0.96) translateY(2px); }
   to   { opacity: 1; transform: scale(1) translateY(0); }
@@ -83,9 +50,7 @@
   from { opacity: 1; transform: scale(1) translateY(0); }
   to   { opacity: 0; transform: scale(0.96) translateY(2px); }
 }
-/* Toasts travel along the edge they are docked to. Both axes are variables so
-   one keyframe pair serves a bottom-right stack (--fds-enter-x) and a
-   top-center one (--fds-enter-y); the unset axis stays at 0. */
+/* 方向轴用变量：右下栈给 --fds-enter-x，顶部居中给 --fds-enter-y，未设的轴为 0 */
 @keyframes fds-toast-in {
   from {
     opacity: 0;
@@ -100,58 +65,51 @@
     transform: translate(var(--fds-enter-x, 0), var(--fds-enter-y, 0)) scale(0.98);
   }
 }
-/* Skeleton sweep. The gradient is darker than the base fill in light mode
-   and lighter in dark mode, so it reads as movement either way. */
+/* 扫光渐变亮色下比底色深、暗色下比底色浅，两种模式都看得出流动 */
 @keyframes fds-shimmer {
   from { transform: translateX(-100%); }
   to   { transform: translateX(100%); }
 }
-/* Indeterminate progress sweep. The bar is one third of the track, so the
-   100%/-100% pair used by the skeleton (whose element fills the container)
-   would only cover two thirds of the travel and snap back early. Translating
-   by three of its own widths moves it from just off one end to just off the
-   other, crossing the full track. */
+/* 进度条只有轨道三分之一宽，用自身 300% 位移才能从一端外扫到另一端外（100% 只走三分之二） */
 @keyframes fds-progress-sweep {
   from { transform: translateX(-100%); }
   to   { transform: translateX(300%); }
 }
-/* List/grid entrance. Small offset so a dense table does not look like it is
-   falling apart, paired with the expo ease so it settles rather than stops. */
+/* 列表/网格入场：小位移配 expo 缓动，稠密表格不会显得散架 */
 @keyframes fds-stagger-in {
   from { opacity: 0; transform: translateY(0.375rem); }
   to   { opacity: 1; transform: translateY(0); }
 }
+/* 换页入场：只动不透明度。位移会被 overflow-y-auto 的滚动容器算进 scrollable overflow，
+   内容比视口略矮的页面（如 /admin）会因此闪一下滚动条 */
+@keyframes fds-page-enter {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
 
-/* ============================================================
-   Sidebar shell motion
-   Collapse state is read from <aside data-collapsed>, so these rules
-   need no JS and replay whenever a group reopens (display:none ->
-   visible restarts CSS animations). Only transform / opacity animate;
-   the shell width still transitions in the component so the main
-   content keeps being pushed aside.
-   ============================================================ */
+/* ---- 侧栏动作：折叠态读 <aside data-collapsed>，无需 JS；display:none→visible 会重播动画；宽度过渡留在组件里 ---- */
 @layer components {
   /* 1. Entrance — the whole shell slides in from the left. */
   .fds-sidebar-shell {
     animation: fds-sidebar-slide-in var(--duration-slow) var(--ease-out-expo) backwards;
   }
 
-  /* 2. Stagger — items inside a group content list. */
+  /* 2. Stagger — items inside a group content list. 320ms + 40ms 步长会让第 12 项 520ms 后才起跳，落位要 840ms；压到 180ms + 24ms 步长，尾项 ≈484ms */
   .fds-sidebar-stagger > * {
-    animation: fds-sidebar-item-in var(--duration-slow) var(--ease-out-expo) backwards;
+    animation: fds-sidebar-item-in var(--duration-base) var(--ease-out-expo) backwards;
   }
-  .fds-sidebar-stagger > *:nth-child(1)  { animation-delay:  80ms; }
-  .fds-sidebar-stagger > *:nth-child(2)  { animation-delay: 120ms; }
-  .fds-sidebar-stagger > *:nth-child(3)  { animation-delay: 160ms; }
-  .fds-sidebar-stagger > *:nth-child(4)  { animation-delay: 200ms; }
-  .fds-sidebar-stagger > *:nth-child(5)  { animation-delay: 240ms; }
-  .fds-sidebar-stagger > *:nth-child(6)  { animation-delay: 280ms; }
-  .fds-sidebar-stagger > *:nth-child(7)  { animation-delay: 320ms; }
-  .fds-sidebar-stagger > *:nth-child(8)  { animation-delay: 360ms; }
-  .fds-sidebar-stagger > *:nth-child(9)  { animation-delay: 400ms; }
-  .fds-sidebar-stagger > *:nth-child(10) { animation-delay: 440ms; }
-  .fds-sidebar-stagger > *:nth-child(11) { animation-delay: 480ms; }
-  .fds-sidebar-stagger > *:nth-child(n+12) { animation-delay: 520ms; }
+  .fds-sidebar-stagger > *:nth-child(1)  { animation-delay:  40ms; }
+  .fds-sidebar-stagger > *:nth-child(2)  { animation-delay:  64ms; }
+  .fds-sidebar-stagger > *:nth-child(3)  { animation-delay:  88ms; }
+  .fds-sidebar-stagger > *:nth-child(4)  { animation-delay: 112ms; }
+  .fds-sidebar-stagger > *:nth-child(5)  { animation-delay: 136ms; }
+  .fds-sidebar-stagger > *:nth-child(6)  { animation-delay: 160ms; }
+  .fds-sidebar-stagger > *:nth-child(7)  { animation-delay: 184ms; }
+  .fds-sidebar-stagger > *:nth-child(8)  { animation-delay: 208ms; }
+  .fds-sidebar-stagger > *:nth-child(9)  { animation-delay: 232ms; }
+  .fds-sidebar-stagger > *:nth-child(10) { animation-delay: 256ms; }
+  .fds-sidebar-stagger > *:nth-child(11) { animation-delay: 280ms; }
+  .fds-sidebar-stagger > *:nth-child(n+12) { animation-delay: 304ms; }
 
   /* 3. Labels — slide left and fade when the rail collapses. */
   .fds-sidebar-label,
@@ -194,11 +152,7 @@
     animation: fds-sidebar-unread-in var(--duration-slow) var(--ease-spring) backwards;
   }
 
-  /* 7. Active highlight — one shared surface that slides between items.
-   *    Position/size are written inline by the root's measurement effect, so
-   *    switching items is a transition rather than a hard cut. The --ready
-   *    flag is added on the animation frame after mount to suppress the
-   *    initial flight from the top-left corner. */
+  /* 7. 选中高亮：位置尺寸由根节点测量后内联写入，切换才是过渡；--ready 挂载后一帧才加，压掉首帧飞入 */
   .fds-sidebar-indicator {
     transition:
       transform var(--duration-base) var(--ease-out-expo),
@@ -246,18 +200,9 @@
   }
 }
 
-/* ============================================================
-   Interaction feel
-   Press feedback is the one dimension a static component gallery
-   cannot fake: a control that neither moves nor darkens under the
-   finger reads as a picture of a control. These two utilities keep
-   the motion identical everywhere instead of each component
-   inventing its own offset.
-   ============================================================ */
+/* ---- 交互手感：按压反馈是静态图册伪造不了的一维，偏移量全系统共用一套 ---- */
 
-/* Downward nudge for controls that sit ON a surface (buttons, menu rows).
-   Scale is deliberately tiny — at 0.97 a 32px control loses a whole pixel
-   of label rendering, which reads as blurry rather than pressed. */
+/* 压在表面上的控件（按钮、菜单行）向下微移；缩放须极小，0.97 时 32px 控件的标签就发虚 */
 @utility press {
   transition-property: transform, background-color, border-color, color, box-shadow;
   transition-duration: var(--duration-fast);
@@ -265,18 +210,13 @@
   &:active:not(:disabled):not([data-disabled]) {
     transform: translateY(var(--press-shift)) scale(var(--press-scale));
   }
-  /* A control that anchors a floating layer (menu / popover / select) keeps
-     its colour feedback but never transforms: the popper measures the
-     trigger's own rect, so a 3% squash both drags the label inside a wide
-     trigger and shifts the panel it just opened — the width of the jump
-     grows with the trigger, and on a full-width select it reads as a shake. */
+  /* 锚定浮层的控件（menu/popover/select）只变色不位移：popper 量的是触发器 rect，缩放会拖动标签并挪开刚开的面板 */
   &:is([aria-haspopup], [role="combobox"]):active:not(:disabled):not([data-disabled]) {
     transform: none;
   }
 }
 
-/* Same feedback for controls that sit IN a track or well and must not move
-   the layout: switch, checkbox, slider thumb, segmented item. */
+/* 轨道/槽内不许移动布局的控件（switch、checkbox、滑块拇指、分段项）用同一反馈 */
 @utility press-flat {
   transition-property: transform, background-color, border-color, color, box-shadow, opacity;
   transition-duration: var(--duration-fast);
@@ -286,9 +226,7 @@
   }
 }
 
-/* Hover lift for surfaces that act as a whole link (cards, tiles). The
-   translate is half a pixel at every step so the shadow upgrade stays the
-   dominant cue — a big lift on a bordered card looks like a CSS accident. */
+/* 整卡链接（卡片、磁贴）的悬停抬升：位移极小，阴影升级才是主线索 */
 @utility lift {
   transition-property: transform, box-shadow, border-color, background-color;
   transition-duration: var(--duration-base);
@@ -303,9 +241,7 @@
   }
 }
 
-/* Staggered entrance for lists and grids. Children animate in sequence so a
-   populated view resolves top-down instead of all at once. Caps at 12 items;
-   past that the tail arrives together rather than dribbling for a second. */
+/* 列表/网格错位入场：子项依次进入，上限 12 项，之后的尾巴一起到达 */
 @layer components {
   .fds-stagger > * {
     animation: fds-stagger-in var(--duration-slow) var(--ease-out-expo) backwards;
@@ -328,60 +264,198 @@
   }
 }
 
-/* ============================================================
-   Flygeon Design System (FDS) — Tokens
-   Single source of truth for the brand. Components reference
-   *semantic* tokens only; primitives exist so semantic values
-   have somewhere to point. Colors use OKLCH for perceptually
-   even ramps across light and dark themes.
-   ============================================================ */
+/* 反应点亮：图标用 spring 弹一下；只在 off→on 时 data-state 变化触发，首屏已点亮的也会播一次，幅度小可接受 */
+@keyframes fds-reaction-pop {
+  0%   { transform: scale(1); }
+  40%  { transform: scale(1.35) rotate(-8deg); }
+  100% { transform: scale(1) rotate(0); }
+}
+
+/* 列表行悬停：左缘一条主色强调条从中间长出，比只换底色更容易看清当前行 */
+@layer components {
+  .fds-reaction[data-state="on"] svg {
+    animation: fds-reaction-pop var(--duration-slow) var(--ease-spring);
+  }
+
+  .fds-row-accent::before {
+    content: "";
+    position: absolute;
+    inset-block: 0.5rem;
+    left: 0;
+    width: 3px;
+    border-radius: var(--radius-full);
+    background: var(--primary);
+    transform: scaleY(0);
+    transition: transform var(--duration-base) var(--ease-out-expo);
+  }
+  .fds-row-accent:hover::before {
+    transform: scaleY(1);
+  }
+
+  /* 进度条首次出现从 0 长到当前值；之后数值变化仍走组件自带的 width 过渡 */
+  .fds-progress-grow {
+    transform-origin: left center;
+    animation: fds-progress-grow var(--duration-morph) var(--ease-out-expo) backwards;
+  }
+
+  /* 签到成功：徽章弹出，外圈一道成功色光环散开 */
+  .fds-celebrate {
+    position: relative;
+    animation: fds-celebrate-pop var(--duration-slow) var(--ease-spring);
+  }
+  .fds-celebrate::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: 0 0 0 0 var(--success);
+    animation: fds-celebrate-ring 600ms var(--ease-out-expo) forwards;
+    pointer-events: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .fds-reaction[data-state="on"] svg { animation: none; }
+    .fds-row-accent::before { transition: none; }
+    .fds-progress-grow,
+    .fds-celebrate,
+    .fds-celebrate::after { animation: none; }
+  }
+}
+
+@keyframes fds-progress-grow {
+  from { transform: scaleX(0); }
+  to   { transform: scaleX(1); }
+}
+@keyframes fds-celebrate-pop {
+  0%   { transform: scale(0.6); opacity: 0; }
+  60%  { transform: scale(1.12); opacity: 1; }
+  100% { transform: scale(1); }
+}
+@keyframes fds-celebrate-ring {
+  from { box-shadow: 0 0 0 0 var(--success); opacity: 0.6; }
+  to   { box-shadow: 0 0 0 0.75rem var(--success); opacity: 0; }
+}
+
+/* ---- 起源锚定：浮层从触发它的那个点长出来，退场沿同一条路径缩回去 ---- */
+@layer components {
+  /* 点击点由 lib/motion.ts 换算成元素内局部坐标写进变量；取不到就退回中心 */
+  .fds-dialog-origin {
+    transform-origin: var(--fds-origin-x, 50%) var(--fds-origin-y, 50%);
+  }
+
+  /* Radix Popper 已把锚点原点算在包裹层上，面板作为子节点直接继承 */
+  .fds-popper-origin {
+    transform-origin: var(--radix-popper-transform-origin, 50% 50%);
+  }
+
+  .fds-segmented-thumb {
+    transition:
+      transform var(--duration-float) var(--ease-float),
+      width var(--duration-float) var(--ease-float);
+  }
+  .fds-segmented-thumb-still {
+    transition: none;
+  }
+
+  /* 浮层（菜单/下拉/弹出框/对话框）改走 transition：中途反向时从当前值折返，可随时打断。
+     入场起点用 @starting-style；退场时挂一条空关键帧 fds-hold，只为让 Radix Presence 等到 animationend 再卸载 */
+  .fds-float {
+    transition:
+      opacity var(--duration-float) var(--ease-float),
+      transform var(--duration-float) var(--ease-float);
+  }
+  .fds-float[data-state="open"] {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+    @starting-style {
+      opacity: 0;
+      transform: scale(0.96) translateY(-4px);
+    }
+  }
+  .fds-float[data-state="closed"] {
+    opacity: 0;
+    transform: scale(0.96) translateY(-4px);
+    transition-duration: var(--duration-float-exit);
+    animation: fds-hold var(--duration-float-exit) linear;
+  }
+  .fds-float[data-side="top"][data-state="closed"] {
+    transform: scale(0.96) translateY(4px);
+  }
+  .fds-float[data-side="top"][data-state="open"] {
+    @starting-style {
+      transform: scale(0.96) translateY(4px);
+    }
+  }
+  .fds-float-dialog[data-state="open"] {
+    @starting-style {
+      transform: scale(0.94) translateY(0);
+    }
+  }
+  .fds-float-dialog[data-state="closed"] {
+    transform: scale(0.96) translateY(0);
+  }
+
+  /* 换页重播：整页只做不透明度，不给滚动容器制造额外可滚动区域 */
+  .fds-page-enter {
+    animation: fds-page-enter 140ms var(--ease-out-quad);
+  }
+}
+
+/* ---- 跨路由共享元素：被点的列表行与主题页标题互为同一条 morph 路径 ---- */
+::view-transition-group(thread-hero) {
+  animation-duration: var(--duration-morph);
+  animation-timing-function: var(--ease-out-expo);
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: var(--duration-base);
+  animation-timing-function: var(--ease-out-quad);
+}
+
+/* ---- FDS token：单一真源，组件只引语义 token；颜色用 OKLCH 让亮暗两套色阶等距 ---- */
 
 @theme {
-  /* ---------- Typography ----------
-   * System UI stack, following the Discourse / LINUX DO approach.
-   * No Chinese font is named: system-ui lets each OS pick its own best
-   * native UI face (SF Pro + PingFang SC on macOS, Segoe UI + Microsoft
-   * YaHei on Windows 11, Roboto + Noto Sans CJK on Android/Linux).
-   * Serif keeps the same discipline — system fallbacks, no hard-coded CJK.
-   */
+  /* ---------- Typography：系统 UI 字体栈，不指名任何中文字体，让各系统自选最佳字形；衬线同样只留系统回退 ---------- */
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
     Roboto, Oxygen-Sans, Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
   --font-serif: ui-serif, Georgia, Cambria, "Times New Roman", serif;
-  --font-mono: "JetBrains Mono Variable", Consolas, Monaco, monospace;
+  /* 等宽同样只留系统回退：自带一套拉丁子集要为几个数字付 40KB，与「字体零外部请求」的初衷不符 */
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+    "Liberation Mono", monospace;
   /* Discourse-compatible aliases for consumers migrating from that stack. */
   --font-family: var(--font-sans);
   --d-font-family--monospace: var(--font-mono);
 
-  /* Type scale — editor-grade: readable body, tight display */
-  --text-2xs: 0.6875rem;
-  --text-2xs--line-height: 1rem;
+  /* ---------- 字号：比常见刻度上调一档（12–40px），论坛正文偏大，行高随之加大以保住纵向节奏 ---------- */
+  --text-2xs: 0.75rem;
+  --text-2xs--line-height: 1.125rem;
   --text-2xs--letter-spacing: 0.01em;
-  --text-xs: 0.75rem;
-  --text-xs--line-height: 1.125rem;
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.25rem;
   --text-xs--letter-spacing: 0.005em;
-  --text-sm: 0.8125rem;
-  --text-sm--line-height: 1.375rem;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.5rem;
   --text-sm--letter-spacing: 0;
-  --text-base: 0.9375rem;
-  --text-base--line-height: 1.625rem;
+  --text-base: 1rem;
+  --text-base--line-height: 1.75rem;
   --text-base--letter-spacing: -0.003em;
-  --text-md: 1rem;
-  --text-md--line-height: 1.75rem;
+  --text-md: 1.0625rem;
+  --text-md--line-height: 1.875rem;
   --text-md--letter-spacing: -0.006em;
-  --text-lg: 1.125rem;
-  --text-lg--line-height: 1.875rem;
+  --text-lg: 1.1875rem;
+  --text-lg--line-height: 2rem;
   --text-lg--letter-spacing: -0.01em;
-  --text-xl: 1.3125rem;
-  --text-xl--line-height: 2rem;
+  --text-xl: 1.4375rem;
+  --text-xl--line-height: 2.25rem;
   --text-xl--letter-spacing: -0.014em;
-  --text-2xl: 1.5rem;
-  --text-2xl--line-height: 2.125rem;
+  --text-2xl: 1.625rem;
+  --text-2xl--line-height: 2.375rem;
   --text-2xl--letter-spacing: -0.018em;
-  --text-3xl: 1.875rem;
-  --text-3xl--line-height: 2.5rem;
+  --text-3xl: 2rem;
+  --text-3xl--line-height: 2.625rem;
   --text-3xl--letter-spacing: -0.022em;
-  --text-4xl: 2.375rem;
-  --text-4xl--line-height: 2.875rem;
+  --text-4xl: 2.5rem;
+  --text-4xl--line-height: 3rem;
   --text-4xl--letter-spacing: -0.026em;
 
   --font-weight-normal: 400;
@@ -415,12 +489,19 @@
   --duration-fast: 110ms;
   --duration-base: 180ms;
   --duration-slow: 320ms;
+  /* transition-colors 这类工具类的默认档：不接管就落到 Tailwind 的 150ms + 通用 ease，与 press 的 110ms/out-quad 两套手感并存 */
+  --default-transition-duration: var(--duration-fast);
+  --default-transition-timing-function: var(--ease-out-quad);
+  /* 退场比入场再快一档：用户已经决定走了，慢退场只会拖住下一眼 */
+  --duration-exit: 90ms;
+  /* 跨形状 morph（卡片↔面板、列表行↔详情页）落在 base 与 slow 之间，用 slow 显拖沓 */
+  --duration-morph: 260ms;
+  /* 浮层与滑块：放缓一档，用接近物理减速的 out-quint，退场同曲线略快 */
+  --ease-float: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-float: 280ms;
+  --duration-float-exit: 200ms;
 
-  /* ---------- Interaction feel ----------
-   * Shared by the `press`, `press-flat` and `lift` utilities so every
-   * control in the system responds with the same magnitude. Tuned by feel
-   * on a 32px control: 1px is visible, 2px reads as a bug, and scale below
-   * 0.96 visibly softens the label. */
+  /* ---------- 交互力度：press / press-flat / lift 共用；32px 控件上 1px 可见、2px 像 bug、缩放低于 0.96 会让字发虚 ---------- */
   --press-shift: 1px;
   --press-scale: 0.97;
   --lift-shift: 2px;
@@ -437,9 +518,7 @@
     0 12px 32px -8px oklch(0.18 0.02 265 / 0.14);
   --shadow-xl: 0 8px 24px -4px oklch(0.18 0.02 265 / 0.1),
     0 24px 56px -12px oklch(0.18 0.02 265 / 0.2);
-  /* Hover elevation for interactive surfaces. Sits between md and lg: high
-     enough to read as lifted, low enough that a grid of cards does not look
-     like it is floating away. */
+  /* 可交互表面的悬停高度：介于 md 与 lg 之间，够像抬起，又不让卡片网格像飘走 */
   --shadow-lift: 0 2px 8px -2px oklch(0.18 0.02 265 / 0.1),
     0 8px 20px -6px oklch(0.18 0.02 265 / 0.12);
 
@@ -457,15 +536,9 @@
   --color-primary-foreground: var(--primary-foreground);
   --color-primary-hover: var(--primary-hover);
   --color-primary-subtle: var(--primary-subtle);
-  /* Text-weight primary. --primary is tuned as a *fill*: white on it reads
-     well, but the same hue as text on a dark page is 4.04:1 and on its own
-     10% wash 4.13:1. Use this for links, active labels, token names. */
+  /* 文字级主色：--primary 是填充色（白字 4.68:1），当文字只有 4.04:1，链接与选中标签用这个 */
   --color-primary-strong: var(--primary-strong);
-  /* Track of range controls (slider, progress). `surface-muted` reads as the
-     exact panel colour at 1.03–1.10:1, so the unfilled part of a track was
-     invisible: the blue fill looked like it floated with no extent. WCAG treats
-     a control's boundary as non-text UI, so this clears 3:1 against the panel:
-     3.11:1 light, 3.03:1 dark. */
+  /* 控件轨道色：surface-muted 与面板只差 1.03–1.10:1，轨道边界等于看不见，取到 3:1 以上（亮 3.11 / 暗 3.03） */
   --color-control-track: var(--control-track);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
@@ -519,11 +592,7 @@
   --color-sidebar-accent-bar: var(--sidebar-accent-bar);
   --color-sidebar-unread: var(--sidebar-unread);
 
-  /* ---------- Tone foregrounds ----------
-   * The `--color-*-subtle` washes are pale in light mode, so the tone itself
-   * (warning especially, at oklch 0.63 L) drops below AA as small text on
-   * them. These darker "strong" values are the text colour for anything
-   * sitting on a subtle wash: badge, banner, toast, callout. */
+  /* ---------- Tone foregrounds：subtle 底在亮色下很淡，色调本身当小字会掉到 AA 以下，压在这类底上的文字用 strong ---------- */
   --color-success-strong: var(--success-strong);
   --color-warning-strong: var(--warning-strong);
   --color-info-strong: var(--info-strong);
@@ -534,21 +603,18 @@
   --color-skeleton: var(--skeleton);
   --color-skeleton-sheen: var(--skeleton-sheen);
 
-  /* Shell widths: expanded / collapsed rail. Registered in the --spacing-*
-     namespace so Tailwind v4 emits w-sidebar / w-sidebar-rail utilities. */
+  /* 侧栏宽（展开/折叠轨道）：注册在 --spacing-* 命名空间下，v4 才生成 w-sidebar / w-sidebar-rail */
   --spacing-sidebar: 15rem;
   --spacing-sidebar-rail: 3.25rem;
 
-  /* ---------- Component entrance animations ----------
-   * Tailwind v4 has no built-in enter/exit utilities, and this package ships
-   * no animation plugin, so `animate-in` / `fade-in-0` / `zoom-in-95` were
-   * dead class names. These are the real thing, mapped to the motion tokens.
-   * Radix Presence watches for the exit animation to decide when to unmount,
-   * so `data-[state=closed]:animate-*` actually runs before removal. */
+  /* ---------- Component entrance animations：v4 无内置 enter/exit 且本包不带动画插件，这些才是真类名；Radix Presence 靠退场动画决定何时卸载 ---------- */
   --animate-fade-in: fds-fade-in var(--duration-base) var(--ease-out-quad);
   --animate-fade-out: fds-fade-out var(--duration-fast) var(--ease-out-quad);
   --animate-pop-in: fds-pop-in var(--duration-base) var(--ease-out-expo);
   --animate-pop-out: fds-pop-out var(--duration-fast) var(--ease-out-quad);
+  /* 菜单/下拉/选择器比弹窗更轻：入场一档更快，退场走 exit 刻度 */
+  --animate-menu-in: fds-pop-in var(--duration-fast) var(--ease-out-expo);
+  --animate-menu-out: fds-pop-out var(--duration-exit) var(--ease-out-quad);
   --animate-toast-in: fds-toast-in var(--duration-slow) var(--ease-out-expo);
   --animate-toast-out: fds-toast-out var(--duration-base) var(--ease-out-quad);
   --animate-shimmer: fds-shimmer 1.6s var(--ease-out-quad) infinite;
@@ -558,24 +624,20 @@
   --radius-DEFAULT: var(--radius-md);
 }
 
-/* ============================================================
-   Light theme
-   ============================================================ */
+/* ---- Light theme ---- */
 :root {
-  --background: oklch(0.995 0 0);
+  /* 页底下沉一档：原来 background 与 card 只差 1.01:1，卡片边界全靠 1px 线撑着 */
+  --background: oklch(0.972 0.003 265);
   --foreground: oklch(0.21 0.012 265);
   --surface: oklch(0.985 0.002 265);
-  --surface-muted: oklch(0.966 0.003 265);
+  --surface-muted: oklch(0.946 0.004 265);
   --surface-raised: oklch(1 0 0);
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.21 0.012 265);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.21 0.012 265);
 
-  /* Brand anchor: #0277BD = oklch(0.551 0.139 245.4). Kept as a literal
-     hex so the exact brand value stays verifiable; derived tints share its
-     OKLCH hue. White --primary-foreground on it is 4.68:1 (>= AA 4.5:1).
-     Hover darkens one step to #0369A1 (5.78:1). */
+  /* 品牌锚：主色是 #0277BD（oklch 0.551 0.139 245.4），白字压上 4.68:1，悬停档 5.78:1 */
   --primary: #0277BD;
   --primary-hover: #0369A1;
   --primary-foreground: oklch(0.99 0 0);
@@ -585,22 +647,17 @@
 
   --accent: oklch(0.551 0.139 245.4 / 0.09);
   --accent-foreground: oklch(0.45 0.12 245.4);
-  --secondary: oklch(0.962 0.004 265);
+  --secondary: oklch(0.946 0.004 265);
   --secondary-foreground: oklch(0.3 0.012 265);
-  --muted: oklch(0.962 0.004 265);
-  --muted-foreground: oklch(0.53 0.014 265);
-  /* Lightest text that still clears AA 4.5:1 on *every* light surface it lands
-     on, muted included. Measured on white / surface-muted (#f1f2f5): 0.64 L
-     was 3.31:1, 0.56 L is 4.58 / 4.17, 0.54 L is 4.98 / 4.53. */
-  --subtle-foreground: oklch(0.54 0.012 265);
+  --muted: oklch(0.946 0.004 265);
+  --muted-foreground: oklch(0.5 0.014 265);
+  /* 仍能在它落到的所有亮面（含 muted）上过 AA 4.5:1 的最浅文字色；面加深一档后同步压深 */
+  --subtle-foreground: oklch(0.515 0.012 265);
 
   --destructive: oklch(0.53 0.21 27);
   --destructive-foreground: oklch(0.99 0 0);
   --destructive-subtle: oklch(0.53 0.21 27 / 0.1);
-  /* Text on --*-subtle. Each is the tone dropped in lightness until it clears
-     AA 4.5:1 against its own 10–14% wash over white (measured, not eyeballed:
-     warning needed the biggest drop because a 0.63 L orange on a 14% wash is
-     only ~3.1:1). */
+  /* subtle 底上的文字：各色调压低明度直到对自身 wash 过 AA 4.5:1，warning 压得最多 */
   --destructive-strong: oklch(0.44 0.19 27);
   --success: oklch(0.53 0.14 155);
   --success-subtle: oklch(0.53 0.14 155 / 0.12);
@@ -612,17 +669,17 @@
   --info-subtle: oklch(0.55 0.16 240 / 0.12);
   --info-strong: oklch(0.44 0.14 240);
 
-  --border: oklch(0.906 0.005 265);
-  --border-strong: oklch(0.85 0.007 265);
-  --control-track: oklch(0.66 0.006 265);
-  --input: oklch(0.9 0.006 265);
+  --border: oklch(0.886 0.005 265);
+  --border-strong: oklch(0.82 0.007 265);
+  /* 0.62 L：面加深后 0.66 只剩 2.66:1，回到 3.11（对 surface-muted）/ 3.36（对页底） */
+  --control-track: oklch(0.62 0.006 265);
+  --input: oklch(0.878 0.006 265);
   --ring: oklch(0.551 0.139 245.4 / 0.45);
   --selection: oklch(0.88 0.06 245.4);
   --highlight: oklch(0.9 0.14 95);
-  --code-bg: oklch(0.962 0.004 265);
+  --code-bg: oklch(0.946 0.004 265);
 
-  /* Dialog backdrop and loading placeholders. The overlay is a neutral near
-     black rather than pure black so the page keeps a hint of its own hue. */
+  /* 对话框遮罩与骨架底色：遮罩用近黑而非纯黑，让页面留一点自身色相 */
   --overlay: oklch(0.18 0.012 265 / 0.42);
   --skeleton: oklch(0.945 0.004 265);
   --skeleton-sheen: oklch(0.92 0.006 265 / 0.85);
@@ -635,33 +692,29 @@
   --editor-toolbar-bg: oklch(0.985 0.002 265);
   --editor-toolbar-border: oklch(0.912 0.005 265);
   --editor-blockquote-border: oklch(0.551 0.139 245.4 / 0.35);
-  --editor-code-bg: oklch(0.962 0.004 265);
+  --editor-code-bg: oklch(0.946 0.004 265);
   --editor-link: oklch(0.52 0.15 245.4);
 
-  --card-hover: oklch(0.995 0 0);
+  --card-hover: oklch(0.978 0 0);
   --card-media: oklch(0.945 0.006 265);
-  --card-border: oklch(0.9 0.005 265);
+  --card-border: oklch(0.878 0.005 265);
 
-  /* Sidebar shell (Discourse-style): a slightly recessed surface, with the
-     brand blue reserved for the active item and the unread dot. */
-  --sidebar: oklch(0.977 0.002 265);
+  /* 侧栏外壳（Discourse 风）：略凹的面，主蓝只留给选中项与未读点 */
+  --sidebar: oklch(0.945 0.003 265);
   --sidebar-foreground: oklch(0.28 0.012 265);
-  /* On the sidebar shell (L 0.977) 0.58 L measured 3.95:1 — group labels and
-     the collapsed-toggle label land here. 0.54 L gives 4.67:1. */
-  --sidebar-muted: oklch(0.54 0.012 265);
-  --sidebar-border: oklch(0.9 0.005 265);
-  --sidebar-hover: oklch(0.94 0.006 265);
+  /* 侧栏底色上 0.58 L 只有 3.95:1，分组标签落在这里，故取 0.50 L（5.11:1） */
+  --sidebar-muted: oklch(0.5 0.012 265);
+  --sidebar-border: oklch(0.878 0.005 265);
+  --sidebar-hover: oklch(0.912 0.005 265);
   --sidebar-active: oklch(0.551 0.139 245.4 / 0.12);
   --sidebar-active-foreground: oklch(0.45 0.12 245.4);
   --sidebar-accent-bar: #0277BD;
   --sidebar-unread: oklch(0.685 0.148 245.4);
 }
 
-/* ============================================================
-   Dark theme
-   ============================================================ */
+/* ---- Dark theme ---- */
 .dark {
-  --background: oklch(0.16 0.008 265);
+  --background: oklch(0.145 0.008 265);
   --foreground: oklch(0.93 0.004 265);
   --surface: oklch(0.19 0.009 265);
   --surface-muted: oklch(0.225 0.01 265);
@@ -671,15 +724,12 @@
   --popover: oklch(0.225 0.011 265);
   --popover-foreground: oklch(0.93 0.004 265);
 
-  /* Dark theme keeps the same brand anchor #0277BD. Hover darkens to
-     #0369A1 (5.78:1 with near-white text), so every primary state clears
-     WCAG AA 4.5:1; the previous lighter hover was only 2.70:1. */
+  /* 暗色保持同一品牌锚 #0277BD；悬停 #0369A1 与近白字 5.78:1，主色各态都过 AA */
   --primary: #0277BD;
   --primary-hover: #0369A1;
   --primary-foreground: oklch(0.99 0 0);
   --primary-subtle: oklch(0.551 0.139 245.4 / 0.16);
-  /* Dark mode flips direction: the fill stays deep, the text tint lifts.
-     0.72 L: 7.91:1 on the page, 7.43:1 on a raised surface. */
+  /* 暗色方向相反：填充仍深，文字色上调，0.72 L 在页面 7.91:1、浮起面 7.43:1 */
   --primary-strong: oklch(0.72 0.115 245.4);
 
   --accent: oklch(0.685 0.148 245.4 / 0.16);
@@ -688,15 +738,13 @@
   --secondary-foreground: oklch(0.9 0.005 265);
   --muted: oklch(0.255 0.011 265);
   --muted-foreground: oklch(0.68 0.012 265);
-  /* Dark mode mirrors it, muted included: 0.57 L was 4.35:1 on the page but
-     3.54:1 on muted; 0.65 L gives 6.00 / 4.88. */
+  /* 暗色同理，muted 也计入：0.57 L 在 muted 上只有 3.54:1，0.65 L 为 4.88:1 */
   --subtle-foreground: oklch(0.65 0.012 265);
 
   --destructive: oklch(0.645 0.19 25);
   --destructive-foreground: oklch(0.16 0.02 25);
   --destructive-subtle: oklch(0.645 0.19 25 / 0.18);
-  /* Dark mode flips the direction: on a dark wash the readable text is a
-     *lighter* tint of the tone, not a darker one. Same AA target. */
+  /* 暗色方向相反：暗 wash 上可读的是更亮的色调，不是更深的那种 */
   --destructive-strong: oklch(0.85 0.12 25);
   --success: oklch(0.7 0.13 155);
   --success-subtle: oklch(0.7 0.13 155 / 0.18);
@@ -708,19 +756,16 @@
   --info-subtle: oklch(0.7 0.13 240 / 0.18);
   --info-strong: oklch(0.86 0.09 240);
 
-  --border: oklch(0.32 0.012 265);
-  --border-strong: oklch(0.42 0.014 265);
+  --border: oklch(0.34 0.012 265);
+  --border-strong: oklch(0.44 0.014 265);
   --control-track: oklch(0.52 0.012 265);
-  --input: oklch(0.32 0.012 265);
+  --input: oklch(0.34 0.012 265);
   --ring: oklch(0.685 0.148 245.4 / 0.55);
   --selection: oklch(0.45 0.12 245.4);
   --highlight: oklch(0.82 0.15 95);
   --code-bg: oklch(0.225 0.01 265);
 
-  /* Dark overlay leans harder (0.62 vs 0.42) because a dark page behind a
-     dark scrim loses separation at lower opacity. Skeleton inverts in
-     lightness: the base sits just above the card surface and the sheen is
-     *lighter*, so the sweep reads as a highlight travelling across. */
+  /* 暗色遮罩要更重（0.62 vs 0.42），否则暗页在低透明度下会失去层次；骨架反相，sheen 比底色更亮 */
   --overlay: oklch(0.1 0.008 265 / 0.62);
   --skeleton: oklch(0.245 0.008 265);
   --skeleton-sheen: oklch(0.32 0.01 265 / 0.9);
@@ -738,12 +783,12 @@
 
   --card-hover: oklch(0.215 0.01 265);
   --card-media: oklch(0.26 0.012 265);
-  --card-border: oklch(0.3 0.012 265);
+  --card-border: oklch(0.325 0.012 265);
 
-  --sidebar: oklch(0.175 0.008 265);
+  --sidebar: oklch(0.172 0.008 265);
   --sidebar-foreground: oklch(0.88 0.005 265);
   --sidebar-muted: oklch(0.6 0.012 265);
-  --sidebar-border: oklch(0.3 0.012 265);
+  --sidebar-border: oklch(0.325 0.012 265);
   --sidebar-hover: oklch(0.25 0.011 265);
   --sidebar-active: oklch(0.685 0.148 245.4 / 0.18);
   --sidebar-active-foreground: oklch(0.85 0.09 245.4);
@@ -801,10 +846,7 @@
       scroll-behavior: auto !important;
     }
 
-    /* The global rule above shortens transitions but still *applies* them, so
-       the press scale and the card lift would remain as instantaneous jumps.
-       Reduced motion should mean "no movement", not "fast movement", so
-       neutralise the displacement itself, not just its duration. */
+    /* 上面的规则只缩短过渡但仍会应用，按压缩放与卡片抬升会变成瞬跳；减动效应是「不动」而非「快动」 */
     .press:active,
     .press-flat:active,
     .lift:hover,
@@ -817,10 +859,7 @@
   }
 }
 
-/* ============================================================
-   Editor content styles (ProseMirror)
-   Scoped to .fds-prose so it never leaks into app chrome.
-   ============================================================ */
+/* ---- 编辑器正文（ProseMirror）：限在 .fds-prose 内，不进应用外壳 ---- */
 @layer components {
   .fds-prose {
     color: var(--editor-foreground);
@@ -941,6 +980,14 @@
     border: 0;
     padding: 0;
     font-size: inherit;
+  }
+
+  .fds-prose pre.shiki span[style*="--shiki-light"] {
+    color: var(--shiki-light);
+  }
+
+  .dark .fds-prose pre.shiki span[style*="--shiki-dark"] {
+    color: var(--shiki-dark);
   }
 
   .fds-prose a {

@@ -11,13 +11,7 @@ export interface BoardWithCount {
   threadCount: number;
 }
 
-/**
- * 板块列表带主题数。
- *
- * 用 left join + count 一次性拿全，不在应用层循环查每个板块的主题数——
- * 那是 N+1，板块一多就会把连接池占满。
- * 已归档的主题不计入，与 threads_board_recent 索引的 where 条件保持一致。
- */
+/** 板块列表带主题数：left join + count 一次取全，已归档的排除须与索引 where 一致。 */
 export async function listBoardsWithCount(): Promise<BoardWithCount[]> {
   const rows = await db
     .select({
@@ -47,8 +41,7 @@ export async function findBoardBySlug(slug: string): Promise<BoardWithCount | nu
       threadCount: count(threads.id),
     })
     .from(boards)
-    // lower() 而不是 eq()：slug 的唯一性建立在 lower(slug) 上，
-    // 查询条件必须跟索引表达式一致，否则这条查询用不上唯一索引。
+    // slug 唯一性建在 lower(slug) 上，查询也必须用 lower() 才走唯一索引。
     .where(sql`lower(${boards.slug}) = lower(${slug})`)
     .leftJoin(threads, and(eq(threads.boardId, boards.id), sql`${threads.status} <> 'archived' and ${threads.deletedAt} is null`))
     .groupBy(boards.id, boards.slug, boards.name, boards.summary, boards.position)
@@ -58,14 +51,6 @@ export async function findBoardBySlug(slug: string): Promise<BoardWithCount | nu
   return row ? { ...row, threadCount: Number(row.threadCount) } : null;
 }
 
-export async function boardExists(slug: string): Promise<boolean> {
-  const rows = await db
-    .select({ one: sql`1` })
-    .from(boards)
-    .where(sql`lower(${boards.slug}) = lower(${slug})`)
-    .limit(1);
-  return rows.length > 0;
-}
 
 /* ---------- 板块版主 ---------- */
 
@@ -92,12 +77,7 @@ export async function listBoardModerators(boardId: string): Promise<BoardModerat
   return rows;
 }
 
-/**
- * 整组替换某个板块的版主。
- *
- * 用「先删后插」而不是逐条 diff：这个列表最多几十行，事务里一次做完最省心；
- * 而且版主名单不是需要保留历史的东西——谁加的、什么时候加的，审计里有。
- */
+/** 整组替换版主：事务内先删后插，名单不需要保留历史。 */
 export async function replaceBoardModerators(
   boardId: string,
   userIds: string[],

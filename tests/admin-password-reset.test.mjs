@@ -7,20 +7,7 @@ import { hashPassword, verifyPassword } from "../apps/api/src/lib/password.ts";
 import { SESSION_COOKIE } from "../apps/api/src/lib/session.ts";
 import { buildServer } from "../apps/api/src/server.ts";
 
-/**
- * 管理员重置密码的集成测试。
- *
- * **为什么要它**：这条路把一串明文密码交到另一个人的手里，而且是本站唯一的
- * 「账号找回」通道。它坏掉的方式都很安静：
- *   - 忘记踢旧会话 → 知道旧密码的人照样在里面；
- *   - 旧密码没真的失效 → 重置等于没做；
- *   - 把明文密码写进审计日志 → 一次性凭证变成永久凭证。
- * 三条各测一次。
- *
- * **为什么用 verifyPassword 直接对库里的哈希**：登录限流是 5 次/分钟，
- * 用「拿旧密码去登录」来验证失效会连着撞限流，而且分不清「密码不对」与「被限流」。
- * 哈希比对是同一件事的直接观察；「新密码能登录」那条仍然走真实登录，端到端跑一次。
- */
+/** 管理员重置密码：必须保证旧会话被踢、旧密码失效、审计日志不落明文。 */
 
 const PASSWORD = "test-password-12345";
 
@@ -127,8 +114,7 @@ after(async () => {
 describe("谁可以重置", () => {
   test("未登录 401，维护者 403", async () => {
     const anonymous = await resetPassword(null, accounts[3].id);
-    // 未登录的**写**请求先撞 CSRF 栅栏，还没走到身份判定 —— 所以是 403 不是 401。
-    // 浏览器里的正常流程永远带令牌，这个顺序只在脚本里看得见，无关安全。
+    // 未登录的写请求先撞 CSRF 栅栏，所以是 403 而非 401。
     assert.equal(anonymous.statusCode, 403, "写请求先撞 CSRF：" + anonymous.body);
 
     accounts[1].client = await login("p_mod", PASSWORD);
@@ -161,8 +147,7 @@ describe("重置之后", () => {
   });
 
   test("原来那条会话立刻失效", async () => {
-    // 重置密码的场景几乎总是「有人知道了旧密码」，那个人的会话不能因为
-    // 「他不知道新密码」就继续有权。
+    // 知道旧密码的人的会话必须立刻失效，不能因不知新密码而继续有权。
     const res = await read(accounts[3].client, "/api/auth/me");
     assert.equal(JSON.parse(res.body).user, null, "旧会话应已失效");
   });
@@ -229,8 +214,7 @@ describe("审计", () => {
 
     assert.ok(rows.length >= 2, "每次重置都应留一条审计，实际：" + rows.length);
 
-    // 明文密码绝不能出现在日志里：日志长期留存，留一份可用密码
-    // 等于把一次性凭证变成永久凭证。
+    // 明文密码不得进审计：日志长期留存，等于把一次性凭证变成永久凭证。
     const serialized = JSON.stringify(rows);
     assert.ok(!serialized.includes(accounts[3].newPassword), "审计里不该有明文密码");
     assert.ok(rows.some((row) => row.actorId === accounts[0].id), "应记录是谁重置的");

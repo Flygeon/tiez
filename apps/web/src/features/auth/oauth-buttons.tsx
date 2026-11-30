@@ -1,22 +1,12 @@
 import { Button } from "@flygeon/design-system";
 import { usePublicConfig } from "@/features/search/queries";
 
-/**
- * 第三方授权入口。
- *
- * 必须是整页跳转（window.location），不能走站内路由：授权页在对方域名下，
- * preact-iso 的 route() 只管本站路径，换不掉地址栏也带不上对方的 state。
- */
+/** 必须整页跳转：授权页在对方域名，route() 只管本站路径、带不上对方 state */
 export function startOAuth(providerId: string): void {
   window.location.href = `/api/auth/oauth/${providerId}/start`;
 }
 
-/**
- * 登录页上的第三方登录按钮。
- *
- * 配置为空时返回 null：没开这个功能就不该在登录表单下方留一块空白，
- * 那会让人以为页面没加载完。
- */
+/** 配置为空时返回 null，不在登录表单下方留一块空白 */
 export function OAuthButtons() {
   const { data: config } = usePublicConfig();
   const providers = config?.oauthProviders ?? [];

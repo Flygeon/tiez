@@ -1,18 +1,7 @@
 import * as React from "react";
 import { cn } from "../../lib/utils";
 
-/**
- * RelativeTime — "3 分钟前" with the absolute timestamp always reachable.
- *
- * Intl.RelativeTimeFormat does the wording (so the locale is the browser's, not
- * a hand-written lookup table), and <time dateTime> carries the machine-readable
- * instant. The absolute value goes in `title` rather than a tooltip so it works
- * on touch and without a provider.
- *
- * Ticks on an interval that widens with age: a timestamp 3 days old does not
- * need a re-render every second, and a list of 50 of them would otherwise
- * schedule 50 timers that mostly do nothing visible.
- */
+/** Intl.RelativeTimeFormat 出文案，绝对时间放 title，刷新间隔随时长放宽 */
 
 const DIVISIONS: Array<{ amount: number; unit: Intl.RelativeTimeFormatUnit }> = [
   { amount: 60, unit: "second" },
@@ -72,9 +61,7 @@ export const RelativeTime = React.forwardRef<HTMLTimeElement, RelativeTimeProps>
         setNow(current);
         timer = setTimeout(tick, nextDelay(date, current));
       };
-      // The first delay is read from the clock, not from `now`: depending on
-      // the state value here would restart the timer on every tick and pin the
-      // cadence to one second forever.
+      // 首次延迟必须现读 Date.now()，用 state 会每次 tick 重置成 1 秒
       timer = setTimeout(tick, nextDelay(date, Date.now()));
       return () => clearTimeout(timer);
     }, [date, live]);

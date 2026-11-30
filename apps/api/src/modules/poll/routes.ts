@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { requireUser } from "../auth/routes.ts";
-import { validationFailed } from "../../lib/errors.ts";
+import { notFound, validationFailed } from "../../lib/errors.ts";
+import { resolveThreadId } from "../thread/repo.ts";
 import { castVote } from "./service.ts";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -10,11 +11,13 @@ export async function pollRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Params: { id: string }; Body: { optionId?: string } }>(
     "/api/threads/:id/vote",
     async (request) => {
+      const threadId = await resolveThreadId(request.params.id);
+      if (!threadId) throw notFound("主题不存在");
       const user = await requireUser(request);
       const raw = request.body?.optionId;
       const optionId = typeof raw === "string" ? raw.trim() : "";
       if (!UUID_RE.test(optionId)) throw validationFailed("optionId 不是合法的 UUID");
-      return castVote(user, request.params.id, optionId);
+      return castVote(user, threadId, optionId);
     },
   );
 }

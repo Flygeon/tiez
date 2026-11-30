@@ -1,20 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
-/**
- * 第三方登录（OAuth）的集成测试。
- *
- * **为什么先设 OAUTH_GITHUB_* 再动态 import**：env.ts 在模块求值时就把
- * process.env 解析成一份普通对象；ESM 的静态 import 会被提升到赋值之前，
- * 那时配置已经读完了，测试再改也回不来。
- *
- * **为什么不联外网**：换 token、取用户资料都在上游那一段，测试里真正要守的是
- * 本地这一段 —— 授权跳转的 URL 形状、绑定/建号的判定顺序、唯一登录方式的解绑保护。
- * 上游资料直接以 OAuthProfile 喂给 service：那正是 HTTP 层与业务层之间的接缝。
- *
- * **为什么解绑要专门测 409**：删掉最后一种登录方式之后，这个账号就再也进不来了；
- * 这种错误一旦放过，用户只有找管理员一条路。
- */
+/** OAuth：先设 env 再动态 import；不联外网，上游资料直接以 OAuthProfile 喂给 service。 */
 
 process.env.OAUTH_GITHUB_CLIENT_ID = "oa_test_client";
 process.env.OAUTH_GITHUB_CLIENT_SECRET = "oa_test_secret";
@@ -30,12 +17,7 @@ const { SESSION_COOKIE, rotateSession } = await import("../apps/api/src/lib/sess
 
 let app;
 
-/**
- * 清掉本文件造的数据。
- *
- * 账号一律软删（外键与历史帖子还得指着它），但绑定记录是硬删：
- * oa_ 前缀是本文件专用的上游账号 id，删掉不会碰到别处的数据。
- */
+/** 清场：账号软删，绑定记录硬删；oa_ 前缀是本文件专用的上游账号 id。 */
 async function cleanup() {
   await db.execute(sql.raw("delete from oauth_accounts where provider_account_id like 'oa\\_%'"));
   await db.execute(

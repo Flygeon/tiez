@@ -2,17 +2,7 @@ import * as React from "react";
 import { Loader2 } from "lucide-react";
 import { cn } from "../../lib/utils";
 
-/**
- * InfiniteScroll — a sentinel that asks for the next page when it becomes
- * visible.
- *
- * IntersectionObserver rather than a scroll listener: scroll handlers fire on
- * every frame of every scroll on the page, and a list of them is how scrolling
- * gets janky. The observer only reports the one transition that matters.
- *
- * `children` renders in place of the sentinel once `done` is true, which is
- * where the "没有更多了" line goes.
- */
+/** 用 IntersectionObserver 而非 scroll 监听；done 后 children 取代哨兵渲染 */
 
 export interface InfiniteScrollProps
   extends Omit<React.HTMLAttributes<HTMLDivElement>, "onLoad"> {
@@ -42,9 +32,7 @@ export const InfiniteScroll = React.forwardRef<HTMLDivElement, InfiniteScrollPro
     ref,
   ) => {
     const sentinel = React.useRef<HTMLDivElement | null>(null);
-    // Held in a ref so the observer can call the latest callback without being
-    // rebuilt: an inline arrow prop would otherwise reconnect the observer on
-    // every render, which in a list means once per keystroke.
+    // 回调放进 ref，观察器读最新值且不重建；内联箭头会让每次渲染重连观察器
     const loadMore = React.useRef(onLoadMore);
     loadMore.current = onLoadMore;
 

@@ -19,7 +19,8 @@
     "paths": {
       "@/*": ["./src/*"],
       "@flygeon/design-system": ["../../packages/design-system/src/index.ts"],
-      "@flygeon/design-system/*": ["../../packages/design-system/src/*"]
+      "@flygeon/design-system/*": ["../../packages/design-system/src/*"],
+      "@tiez/shared": ["../../packages/shared/src/index.ts"]
     }
   },
   "include": ["src", "vite.config.ts"]

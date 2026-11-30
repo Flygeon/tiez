@@ -9,12 +9,7 @@ import { boards, users } from "../apps/api/src/db/schema.ts";
 import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { sql } from "drizzle-orm";
 
-/**
- * 上传与取图。
- *
- * 这些用例盯的是「谁能传、能传什么、传完能不能取回来」三件事，
- * 以及图片进正文时那条清洗规则有没有真的只放行站内地址。
- */
+/** 上传与取图：谁能传、能传什么、能否取回，以及正文图片只放行站内地址。 */
 
 const PASSWORD = "test-password-12345";
 

@@ -3,6 +3,8 @@ import { z } from "zod";
 import { requireUser } from "../auth/routes.ts";
 import { currentUser } from "../../lib/session.ts";
 import { findUserByHandleAnyStatus } from "../messages/repo.ts";
+import { recordQuestProgress } from "../progression/service.ts";
+import { refreshTrustLevel } from "../user/trust.ts";
 import {
   checkIn,
   getLevel,
@@ -13,13 +15,7 @@ import {
   rewardPost,
 } from "./service.ts";
 
-/**
- * 钱包、签到、打赏。
- *
- * 全部挂在 /api/currency 下：这一组是「用户自己的账」，与管理员的全站视图分开，
- * 后者在 /api/admin/currency。分开的好处是权限前缀可以整段登记，
- * 不用担心某个新加的端点漏掉 admin 校验。
- */
+/** 钱包、签到、打赏挂在 /api/currency 下，与管理员视图 /api/admin/currency 分开 */
 
 const rewardSchema = z.object({
   amount: z.number().int().min(1, "打赏金额必须是正整数").max(1_000_000),
@@ -34,12 +30,7 @@ const transactionsQuery = z.object({
 });
 
 export async function currencyRoutes(app: FastifyInstance): Promise<void> {
-  /**
-   * 钱包：余额、各货币、签到状态。
-   *
-   * 未登录也能读一份「空钱包」：前端拿它判断积分功能开没开，
-   * 否则登录页与钱包页要各自再问一次配置。
-   */
+  /** 钱包接口：未登录也返回空钱包，供前端判断积分功能是否开启 */
   app.get("/api/currency/wallet", async (request) => {
     const user = await currentUser(request);
     if (!user) {
@@ -67,15 +58,13 @@ export async function currencyRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/api/currency/check-in", async (request) => {
     const user = await requireUser(request);
-    return checkIn(user);
+    const result = await checkIn(user);
+    await recordQuestProgress(user.id, "check_in");
+    await refreshTrustLevel(user.id);
+    return result;
   });
 
-  /**
-   * 某人的积分等级。
-   *
-   * 公开：个人主页与帖子作者卡片都要显示等级，未登录也要能看到。
-   * 用 handle 而不是 uuid —— 公开接口里出现内部 id 只会让前端多一次映射。
-   */
+  /** 某人积分等级：公开接口，按 handle 而非内部 uuid 查询 */
   app.get<{ Params: { handle: string } }>("/api/currency/levels/:handle", async (request) => {
     const row = await findUserByHandleAnyStatus(request.params.handle);
     // 已注销的账号不给等级：主页本来也打不开，这里跟着返回空。

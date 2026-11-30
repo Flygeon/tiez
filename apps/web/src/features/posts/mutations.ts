@@ -1,15 +1,11 @@
-import { useMutation, useQueryClient } from "@tanstack/preact-query";
+import { type QueryKey, useMutation, useQueryClient } from "@tanstack/preact-query";
+import { threadDetailFilter } from "@/features/threads/queries";
 import { apiSend } from "@/lib/api";
 import type { PollPayload, Post, ReactionSummary } from "@/lib/types";
 
 /**
- * 楼层的写操作。
- *
- * 每个 mutation 成功后都失效同一个前缀 ["thread", id] —— 因为一层的
- * 改动会连着改主题的 postCount、lastPostedAt、solvedPostId，
- * 而这些字段和楼层在同一个响应体里。分别失效只会漏掉其中一个。
- *
- * 点赞是例外，它走乐观更新：一个赞不值得让整页转一次加载态。
+ * 楼层写操作成功后都失效对应主题详情，因为 postCount 等字段与楼层同在一个响应体。
+ * 这里的 threadId 是 UUID，详情却按路由里的楼号缓存，必须走 threadDetailFilter 才对得上
  */
 
 export function useToggleReaction(threadId: string) {
@@ -19,18 +15,18 @@ export function useToggleReaction(threadId: string) {
     ReactionSummary,
     unknown,
     { postId: string; pressed: boolean },
-    { previous: unknown }
+    { previous: Array<[QueryKey, unknown]> }
   >({
     mutationFn: ({ postId, pressed }) =>
       apiSend<ReactionSummary>("PUT", `/api/posts/${postId}/reaction`, { pressed }),
 
-    // 乐观更新：先改本地缓存，再发请求。失败时回滚。
-    // 点赞的反馈必须立刻出现，等一个来回再变色会显得没响应。
+    // 乐观更新：先改本地缓存再发请求，失败回滚；点赞反馈必须立刻出现
     onMutate: async ({ postId, pressed }) => {
-      await queryClient.cancelQueries({ queryKey: ["thread", threadId] });
-      const previous = queryClient.getQueryData(["thread", threadId]);
+      const filter = threadDetailFilter(threadId);
+      await queryClient.cancelQueries(filter);
+      const previous = queryClient.getQueriesData(filter);
 
-      queryClient.setQueryData(["thread", threadId], (old: unknown) => {
+      queryClient.setQueriesData(filter, (old: unknown) => {
         if (!old || typeof old !== "object") return old;
         const data = old as { posts?: Post[] };
         if (!data.posts) return old;
@@ -42,8 +38,7 @@ export function useToggleReaction(threadId: string) {
                   ...post,
                   reaction: {
                     mine: pressed,
-                    // 用 mine 的翻转算差值，而不是 +1 / -1：
-                    // 重复点击时 mine 可能已经是目标值，那时计数不该再动。
+                    // 用 mine 的翻转算差值而非 ±1：重复点击时 mine 可能已是目标值
                     count: post.reaction.count + (pressed === post.reaction.mine ? 0 : pressed ? 1 : -1),
                   },
                 }
@@ -56,14 +51,14 @@ export function useToggleReaction(threadId: string) {
     },
 
     onError: (_error, _vars, context) => {
-      if (context?.previous !== undefined) {
-        queryClient.setQueryData(["thread", threadId], context.previous);
+      for (const [key, data] of context?.previous ?? []) {
+        queryClient.setQueryData(key, data);
       }
     },
 
     onSettled: () => {
       // 服务端是权威：拿到真实计数后覆盖乐观值。
-      void queryClient.invalidateQueries({ queryKey: ["thread", threadId] });
+      void queryClient.invalidateQueries(threadDetailFilter(threadId));
     },
   });
 }
@@ -74,17 +69,17 @@ export function useCastVote(threadId: string) {
   return useMutation<PollPayload, unknown, string>({
     mutationFn: (optionId) => apiSend<PollPayload>("POST", `/api/threads/${threadId}/vote`, { optionId }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["thread", threadId] });
+      void queryClient.invalidateQueries(threadDetailFilter(threadId));
     },
   });
 }
 
 export function useCreatePost(threadId: string) {
   const queryClient = useQueryClient();
-  return useMutation<Post, unknown, { bodyHtml: string; replyToId?: string | null; quotePostId?: string | null }>({
+  return useMutation<Post, unknown, { bodyMd: string; replyToId?: string | null; quotePostId?: string | null }>({
     mutationFn: (input) => apiSend<Post>("POST", `/api/threads/${threadId}/posts`, input),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["thread", threadId] });
+      void queryClient.invalidateQueries(threadDetailFilter(threadId));
       void queryClient.invalidateQueries({ queryKey: ["threads"] });
     },
   });
@@ -92,11 +87,11 @@ export function useCreatePost(threadId: string) {
 
 export function useUpdatePost(threadId: string) {
   const queryClient = useQueryClient();
-  return useMutation<Post, unknown, { postId: string; bodyHtml: string }>({
-    mutationFn: ({ postId, bodyHtml }) =>
-      apiSend<Post>("PATCH", `/api/posts/${postId}`, { bodyHtml }),
+  return useMutation<Post, unknown, { postId: string; bodyMd: string }>({
+    mutationFn: ({ postId, bodyMd }) =>
+      apiSend<Post>("PATCH", `/api/posts/${postId}`, { bodyMd }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["thread", threadId] });
+      void queryClient.invalidateQueries(threadDetailFilter(threadId));
     },
   });
 }
@@ -106,7 +101,7 @@ export function useDeletePost(threadId: string) {
   return useMutation<void, unknown, { postId: string }>({
     mutationFn: ({ postId }) => apiSend<void>("DELETE", `/api/posts/${postId}`),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["thread", threadId] });
+      void queryClient.invalidateQueries(threadDetailFilter(threadId));
       void queryClient.invalidateQueries({ queryKey: ["threads"] });
     },
   });
@@ -118,19 +113,13 @@ export function useMarkSolved(threadId: string) {
     mutationFn: ({ postId }) =>
       apiSend<void>("PUT", `/api/threads/${threadId}/solved`, { postId }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["thread", threadId] });
+      void queryClient.invalidateQueries(threadDetailFilter(threadId));
       void queryClient.invalidateQueries({ queryKey: ["threads"] });
     },
   });
 }
 
-/**
- * 举报一个楼层（或整条主题）。
- *
- * 不做乐观更新，也不失效任何查询：举报的结果是「队列里多一条」，
- * 用户这边看不到任何变化，除了那句「已提交」。提前失效 ["thread"]
- * 只会让页面白闪一次。
- */
+/** 举报不做乐观更新也不失效查询：用户这边看不到变化，提前失效只会让页面白闪一次 */
 export function useCreateReport() {
   return useMutation<{ id: string }, unknown, { postId: string; reason: string; detail?: string }>({
     mutationFn: (input) => apiSend<{ id: string }>("POST", "/api/reports", input),

@@ -2,12 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { db } from "../../db/client.ts";
 import { adminPrivilegeGrants, permissionGroupMembers, permissionGroups, users } from "../../db/schema.ts";
 
-/**
- * 后台授权的数据访问。
- *
- * 只做事实：谁被授了什么、谁可以被授。判断「这个权限存在吗」属于 catalog，
- * 判断「你能不能授给别人」属于 service。
- */
+/** 后台授权的数据访问，只做事实：谁被授了什么、谁可以被授。 */
 
 /** jsonb 的列类型是 string[]，但库里可能有历史值；非数组一律当作没有。 */
 function asPermissions(value: unknown): string[] {
@@ -25,12 +20,7 @@ async function groupPermissionsOf(userId: string): Promise<string[]> {
   return rows.flatMap((row) => asPermissions(row.permissions));
 }
 
-/**
- * 这个人的主组（users.role 绑定的那个内置组）给的权限。
- *
- * 原来的 role === "moderator" / "admin" 判断全部换成了这里的产物：
- * 角色不再是硬编码的分支，而是一行可以改的权限清单。
- */
+/** 这个人主组（users.role 绑定的内置组）给的权限，角色就是一行的权限清单。 */
 async function rolePermissionsOf(userId: string): Promise<string[]> {
   const rows = await db
     .select({ permissions: permissionGroups.permissions })
@@ -41,12 +31,7 @@ async function rolePermissionsOf(userId: string): Promise<string[]> {
   return rows.flatMap((row) => asPermissions(row.permissions));
 }
 
-/**
- * 某人实际拥有的权限 = 单独授予的 + 主组给的 + 附加组给的。
- *
- * 合并发生在这里而不是每个调用点：分两处查会让「组里的权限」在
- * 某个接口上生效、在另一个接口上不生效，而那种 bug 很难被注意到。
- */
+/** 某人实际权限 = 单独授予 + 主组 + 附加组，合并只在这里做以免各调用点不一致。 */
 export async function listGrants(userId: string): Promise<string[]> {
   const [direct, grouped, roleGrouped] = await Promise.all([
     db
@@ -77,12 +62,7 @@ export async function listAllGrants(): Promise<Array<{ userId: string; privilege
     .from(adminPrivilegeGrants);
 }
 
-/**
- * 整体替换某人的授权。
- *
- * 用事务而不是「先删再插」两条语句：两条之间失败会留下「一个权限都没有」，
- * 而那看起来正是用户想要的「全部取消」。差别在于他其实是想改掉其中一项。
- */
+/** 整体替换授权必须用事务，先删再插两条语句之间失败会留下「一个权限都没有」。 */
 export async function replaceGrants(
   userId: string,
   privileges: string[],
@@ -104,19 +84,7 @@ export interface GrantableUser {
   role: "member" | "veteran" | "moderator" | "admin";
 }
 
-/**
- * 可以被授权的人。
- *
- * 两种模式：
- *   - 不带关键词：维护者、管理员，加上已经被授过权的人。
- *     一个几千人的站把全员列在权限页里，真正要操作的那几个人会被埋在下面。
- *   - 带关键词：按用户名或显示名在全站搜，用于「给某个普通成员单独开一项权限」。
- *
- * 为什么必须有第二种模式：只列维护者的话，想给一个普通成员开「管板块」
- * 就只剩「先把角色提到维护者」这一条路 —— 而那一步顺带给了
- * moderate / hide_post / suspend_user。为了一个小权限先发一大把权限，
- * 是把授权系统用成了提权捷径。
- */
+/** 可授权的人：不带关键词只列维护者/管理员与已授权者，带关键词则全站按名搜。 */
 export async function listGrantableUsers(query?: string): Promise<GrantableUser[]> {
   const keyword = (query ?? "").trim();
   const like = "%" + keyword + "%";

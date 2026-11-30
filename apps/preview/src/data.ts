@@ -225,5 +225,3 @@ export const replies: ReplySeed[] = [
     best: true,
   },
 ];
-
-export const railStats = stats;

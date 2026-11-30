@@ -2,13 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import { apiGet, apiSend, resetCsrfToken } from "@/lib/api";
 import type { AuthResponse, MeResponse, SessionUser } from "@/lib/types";
 
-/**
- * 会话状态的唯一来源。
- *
- * cookie 是 httpOnly 的，前端读不到它 —— 这不是限制，是设计：
- * 会话一旦能被 JS 读到，XSS 就能直接把它带走。
- * 所以「当前是否登录」只能问服务端，这个 provider 负责问一次并缓存住。
- */
+/** cookie 是 httpOnly，前端读不到；「是否登录」只能问服务端，由本 provider 问一次并缓存 */
 
 export interface SessionContextValue {
   user: SessionUser | null;
@@ -38,13 +32,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [isPending, setIsPending] = useState(true);
 
-  /**
-   * 启动时问一次「我是谁」。
-   *
-   * 接口约定未登录返回 200 + user: null 而不是 401 ——
-   * 这样这里只有一条成功路径，不需要为「没登录」写 try/catch，
-   * 也就不会把网络故障和未登录混成同一种状态。
-   */
+  /** 未登录时 /api/auth/me 返回 200 + user: null 而非 401，所以只有一条成功路径 */
   useEffect(() => {
     let cancelled = false;
     void (async () => {
@@ -52,8 +40,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         const data = await apiGet<MeResponse>("/api/auth/me");
         if (!cancelled) setUser(data.user);
       } catch {
-        // 会话过期或服务端不可用：都当作未登录处理。
-        // 不弹错误 —— 打开首页就看见一条红色横幅是很差的第一印象。
+        // 会话过期或服务端不可用都按未登录处理，不弹错误
         if (!cancelled) setUser(null);
       } finally {
         if (!cancelled) setIsPending(false);
@@ -68,10 +55,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     () => ({
       user,
       isPending,
-      /*
-       * 登录/登出后丢弃 CSRF 令牌缓存：令牌绑在会话的 secret 上，
-       * 换了一个会话还用旧令牌，所有写请求都会 403。
-       */
+      /* 登录/登出后必须丢弃 CSRF 令牌缓存：令牌绑在会话 secret 上，旧令牌写请求全 403 */
       login: async (identifier, password) => {
         resetCsrfToken();
         const data = await apiSend<AuthResponse>("POST", "/api/auth/login", {
@@ -87,8 +71,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       logout: async () => {
         resetCsrfToken();
         await apiSend<void>("POST", "/api/auth/logout");
-        // 服务端是「永远成功」的：即使 session 早就过期，本地也必须清掉，
-        // 否则界面会一直显示一个已经不存在的登录态。
+        // 服务端登出永远成功：本地也必须清掉，否则界面留着不存在的登录态
         setUser(null);
       },
       setUser,

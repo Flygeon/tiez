@@ -36,16 +36,13 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-  Tabs,
-  TabsList,
-  TabsTrigger,
 } from "@flygeon/design-system";
 import { NavMenuEditor } from "@/features/admin/nav-menu-editor";
 import { FooterEditor } from "@/features/admin/footer-editor";
 import { useLocation } from "preact-iso";
-import { ApiError, apiGet } from "@/lib/api";
+import { ApiError, apiGet, apiUpload } from "@/lib/api";
 import { useSession } from "@/features/auth/session";
-import { AuditPanel, InvitationsPanel, TitlesPanel } from "./admin-more.tsx";
+import { AuditPanel, InvitationsPanel } from "./admin-more.tsx";
 import { CurrencyPanel } from "./admin-currency.tsx";
 import { TrustPanel } from "./admin-trust.tsx";
 import {
@@ -89,17 +86,11 @@ import type {
   SettingsExport,
   SiteSettingDefinition,
   SiteSettingValue,
+  UploadedImage,
   UserRole,
 } from "@/lib/types";
 
-/**
- * 管理后台。**只有 admin 能进**。
- *
- * 与治理台（/moderation）的分工：
- *   治理台 = 处理别人已经发出来的坏内容（隐藏、禁言、处置举报）
- *   管理后台 = 改站点结构与人的角色（板块、角色）
- * 分开的理由是权限不同：一个能禁言的人不该同时能改角色。
- */
+/** 管理后台改站点结构与人的角色，只有 admin 能进；治理台管内容处置，不在此屏 */
 
 const ROLE_LABEL: Record<UserRole, string> = {
   member: "成员",
@@ -129,7 +120,6 @@ const USER_STATUS_VARIANT: Record<AdminUserStatus, "success" | "warning" | "dest
 
 export type AdminTab =
   | "users"
-  | "titles"
   | "groups"
   | "boards"
   | "tags"
@@ -140,19 +130,11 @@ export type AdminTab =
   | "privileges"
   | "audit";
 
-/**
- * 页签 → 需要的后台权限。
- *
- * 页签跟着 capabilities 走，不跟着角色走：一个被单独授了「成员与角色」的成员
- * 只该看到那一个页签，而不是看到四个然后点进去三个都被后端拒绝。
- */
+/** 页签跟着 capabilities 走而不是角色：被单独授权的人只该看到对应页签 */
 const TAB_PRIVILEGE: Record<AdminTab, string> = {
   users: "admin:users",
-  // 头衔只是标签，门槛数字与成员管理同属「谁能进来、谁能被标记」。
-  titles: "admin:users",
   groups: "admin:privileges",
-  // 邀请码用的是成员与角色那扇门：邀请码决定「谁能进来」，
-  // 与「谁能被禁言」是同一种责任，没必要开第六扇门。
+  // 邀请码用成员与角色那扇门：邀请码决定「谁能进来」，与「谁能被禁言」同一种责任
   invitations: "admin:users",
   boards: "admin:boards",
   tags: "admin:tags",
@@ -162,14 +144,12 @@ const TAB_PRIVILEGE: Record<AdminTab, string> = {
   trust: "admin:users",
   settings: "admin:settings",
   privileges: "admin:privileges",
-  // 审计日志**不**在权限表里：只有 role = admin 能看能清。
-  // 让「能禁言」顺带变成「能抹掉禁言记录」，留痕就没有意义了。
+  // 审计日志不在权限表里：只有 role = admin 能看能清，否则「能禁言」等于「能抹掉记录」
   audit: "admin:privileges",
 };
 
 const TAB_LABEL: Record<AdminTab, string> = {
   users: "成员与角色",
-  titles: "头衔",
   groups: "权限组",
   invitations: "邀请码",
   boards: "板块",
@@ -183,15 +163,21 @@ const TAB_LABEL: Record<AdminTab, string> = {
 
 export function AdminScreen() {
   const { user, isPending } = useSession();
-  const { route } = useLocation();
+  const { route, query } = useLocation();
   const capabilities = user?.capabilities ?? [];
   const available = (Object.keys(TAB_PRIVILEGE) as AdminTab[]).filter((key) =>
     capabilities.includes(TAB_PRIVILEGE[key]),
   );
 
-  const [picked, setPicked] = useState<AdminTab | null>(null);
+  const queryTab = typeof query?.tab === "string" ? (query.tab as AdminTab) : null;
+  const [picked, setPicked] = useState<AdminTab | null>(queryTab);
   // 选中的页签若已不可用（权限被收回），回落到第一个可用的。
-  const tab = picked && available.includes(picked) ? picked : (available[0] ?? null);
+  const tab =
+    picked && available.includes(picked)
+      ? picked
+      : queryTab && available.includes(queryTab)
+        ? queryTab
+        : (available[0] ?? null);
 
   if (isPending) {
     return (
@@ -226,15 +212,22 @@ export function AdminScreen() {
     <div className="px-4 md:px-6 py-6">
       <h1 className="text-2xl font-semibold tracking-tight">管理后台</h1>
 
-      <Tabs value={tab} onValueChange={(value) => setPicked(value as AdminTab)} className="mt-4">
-        <TabsList>
+      <div className="mt-4 overflow-x-auto">
+        <Segmented
+          value={tab}
+          onValueChange={(value) => {
+            const next = value as AdminTab;
+            setPicked(next);
+            route(`/admin?tab=${next}`, true);
+          }}
+        >
           {available.map((key) => (
-            <TabsTrigger key={key} value={key}>
+            <SegmentedItem key={key} value={key}>
               {TAB_LABEL[key]}
-            </TabsTrigger>
+            </SegmentedItem>
           ))}
-        </TabsList>
-      </Tabs>
+        </Segmented>
+      </div>
 
       {tab === "users" ? (
         <UsersPanel
@@ -243,7 +236,6 @@ export function AdminScreen() {
           canDelete={capabilities.includes("admin:users")}
         />
       ) : null}
-      {tab === "titles" ? <TitlesPanel /> : null}
       {tab === "groups" ? <GroupsPanel /> : null}
       {tab === "boards" ? <BoardsPanel enabled /> : null}
       {tab === "invitations" ? <InvitationsPanel /> : null}
@@ -373,6 +365,7 @@ function UsersPanel({
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead>UID</TableHead>
                   <TableHead>成员</TableHead>
                   <TableHead>角色</TableHead>
                   <TableHead>信任</TableHead>
@@ -386,6 +379,9 @@ function UsersPanel({
               <TableBody>
                 {data.users.map((row) => (
                   <TableRow key={row.id}>
+                    <TableCell className="font-mono text-2xs tabular-nums text-muted-foreground">
+                      {row.memberNo}
+                    </TableCell>
                     <TableCell>
                       <div className="flex flex-col">
                         <span className="text-sm font-medium">{row.displayName}</span>
@@ -883,13 +879,7 @@ function BoardsPanel({ enabled }: { enabled: boolean }) {
   );
 }
 
-/**
- * 板块版主。
- *
- * 这里加的人**不是维护者**：他的角色仍然是成员，只是在这个板块里能锁主题、
- * 藏楼层、改别人的标题。所以整组替换用 PUT，加与删都是同一个动作 ——
- * 名单本身就是要保存的东西。
- */
+/** 版主不是维护者：角色仍是成员，只在本板块能锁主题、藏楼层、改标题 */
 function BoardModeratorsDialog({
   board,
   onClose,
@@ -938,7 +928,7 @@ function BoardModeratorsDialog({
 
         <div className="space-y-4 py-2">
           <div>
-            <p className="mb-2 text-2xs font-medium uppercase tracking-wide text-subtle-foreground">
+            <p className="mb-2 text-2xs font-medium text-subtle-foreground">
               当前版主
             </p>
             {current.length === 0 ? (
@@ -1016,12 +1006,7 @@ function toDraftValue(value: SiteSettingValue): string {
   return String(value);
 }
 
-/**
- * 站点设置。
- *
- * 字段清单来自接口的 catalog，不是这里手写的：新增一项设置只要改服务端的目录，
- * 后台表单自动多出一行，也不会出现前后端各写一套取值范围。
- */
+/** 字段清单来自接口 catalog，不手写：新增设置只需改服务端目录 */
 function SettingsPanel() {
   const settings = useAdminSettings(true);
   const update = useUpdateSettings();
@@ -1033,14 +1018,40 @@ function SettingsPanel() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [uploadingKey, setUploadingKey] = useState<string | null>(null);
   /** 上次保存后需要重启才生效的键。 */
   const [restartKeys, setRestartKeys] = useState<string[]>([]);
 
   const data = settings.data;
 
+  async function uploadAsset(key: string, input: HTMLInputElement) {
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    setError(null);
+    setUploadingKey(key);
+    try {
+      const uploaded = await apiUpload<UploadedImage>("/api/uploads", file);
+      setValue(key, uploaded.url);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "图片上传失败，请重试");
+    } finally {
+      setUploadingKey(null);
+    }
+  }
+
   function valueOf(definition: SiteSettingDefinition): string {
     const current = data?.settings[definition.key] ?? definition.default;
     return draft[definition.key] ?? toDraftValue(current);
+  }
+
+  /** 条件显示：切到 Resend 就收起 SMTP 参数，反之亦然。判定用当前草稿值，改完立刻生效。 */
+  function isVisible(definition: SiteSettingDefinition): boolean {
+    if (definition.hidden) return false;
+    const condition = definition.visibleWhen;
+    if (!condition) return true;
+    const target = data?.catalog.find((item) => item.key === condition.key);
+    return (target ? valueOf(target) : "") === condition.equals;
   }
 
   function pendingValues(): Record<string, SiteSettingValue> {
@@ -1050,8 +1061,7 @@ function SettingsPanel() {
       if (definition.hidden) continue;
       const key = definition.key;
 
-      // 敏感项单独走一套：接口回的值恒为空串，所以「空串 = 没动」，
-      // 真要清掉得靠「清除」这个显式动作，提交时才写 ""。
+      // 敏感项空串 = 没动：接口回的值恒为空串，真要清掉得点「清除」再提交 ""
       if (definition.type === "secret") {
         if (clears[key]) {
           values[key] = "";
@@ -1083,12 +1093,7 @@ function SettingsPanel() {
     setDraft((previous) => ({ ...previous, [key]: value }));
   }
 
-  /**
-   * 渲染一项设置。
-   *
-   * 控件类型完全由服务端给的 type 决定：boolean 是勾选框，enum 是下拉，
-   * 其余走输入框。前端不猜「这一项大概是开关吧」——猜错就成了填了不生效的输入框。
-   */
+  /** 控件类型由服务端给的 type 决定，前端不猜「这一项大概是开关」 */
   function renderField(definition: SiteSettingDefinition) {
     const id = "setting-" + definition.key;
 
@@ -1168,6 +1173,70 @@ function SettingsPanel() {
               ))}
             </SelectContent>
           </Select>
+          {definition.description ? <FieldHint>{definition.description}</FieldHint> : null}
+        </Field>
+      );
+    }
+
+    if (definition.key === "site.logoUrl" || definition.key === "site.faviconUrl") {
+      const currentUrl = valueOf(definition).trim();
+      const siteTitle = (draft["site.title"] ?? String(data?.settings["site.title"] ?? "Tiez")).trim() || "Tiez";
+      const fileInputId = `${id}-file`;
+      const isUploading = uploadingKey === definition.key;
+      return (
+        <Field key={definition.key}>
+          <FieldLabel htmlFor={id}>{definition.label}</FieldLabel>
+          <div className="flex flex-wrap items-center gap-3">
+            {currentUrl ? (
+              <img
+                src={currentUrl}
+                alt={definition.label}
+                className="size-9 shrink-0 rounded-sm border border-border bg-surface object-contain p-1"
+              />
+            ) : definition.key === "site.logoUrl" ? (
+              <span
+                aria-hidden
+                className="grid size-9 shrink-0 place-items-center rounded-sm bg-primary font-mono text-sm font-bold text-primary-foreground"
+              >
+                {siteTitle.slice(0, 1).toUpperCase()}
+              </span>
+            ) : null}
+            <Input
+              id={id}
+              name={definition.key}
+              type="text"
+              value={valueOf(definition)}
+              placeholder="输入图片地址或点击右侧上传"
+              className="min-w-0 flex-1"
+              onInput={(event) => setValue(definition.key, (event.target as HTMLInputElement).value)}
+            />
+            <Input
+              id={fileInputId}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(event) => void uploadAsset(definition.key, event.target as HTMLInputElement)}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isUploading}
+              onClick={() => document.getElementById(fileInputId)?.click()}
+            >
+              {isUploading ? "上传中…" : "上传图片"}
+            </Button>
+            {currentUrl ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setValue(definition.key, "")}
+              >
+                清除
+              </Button>
+            ) : null}
+          </div>
           {definition.description ? <FieldHint>{definition.description}</FieldHint> : null}
         </Field>
       );
@@ -1295,13 +1364,10 @@ function SettingsPanel() {
 
       {data ? (
         <div className="space-y-6">
-          {/*
-            分组顺序与分组名都由接口下发。前端不写死分类，否则新增一类设置
-            就得同时改前后端两份名单，早晚对不上。
-          */}
+          {/* 分组顺序与分组名都由接口下发，前端不写死分类，否则新增一类要改两份名单 */}
           {data.categories.map((category) => {
             const fields = data.catalog.filter(
-              (definition) => !definition.hidden && definition.category === category.key,
+              (definition) => isVisible(definition) && definition.category === category.key,
             );
             if (fields.length === 0) return null;
             return (
@@ -1355,12 +1421,7 @@ function SettingsPanel() {
   );
 }
 
-/**
- * 后台权限授予。
- *
- * 一行一个人，一列一项权限。勾选即生效（不设「保存」）：
- * 授予与收回都是一次明确的动作，攒着一起提交只会留下「到底哪几项变了」的疑问。
- */
+/** 权限勾选即生效、不设保存：攒着提交会留下「到底哪几项变了」的疑问 */
 function PrivilegesPanel({ selfId }: { selfId: string }) {
   const { setUser } = useSession();
   const [query, setQuery] = useState("");
@@ -1471,13 +1532,7 @@ function PrivilegesPanel({ selfId }: { selfId: string }) {
   );
 }
 
-/**
- * 标签整理。
- *
- * 标签是用户自己打的词，真正的需求不是「删标签」而是「归一」：`Vue3` / `vue-3` /
- * `vue3` 同时存在时，改名只改得动一个，只有合并能把它们收成一个。所以这里只给
- * 改名与合并，不给删除 —— 删掉一个还在被使用的标签，等于让那些主题凭空少一个入口。
- */
+/** 标签只给改名与合并、不给删除：删掉仍在用的标签等于让那些主题少一个入口 */
 function TagsPanel() {
   const [draft, setDraft] = useState("");
   const [query, setQuery] = useState("");
@@ -1715,12 +1770,7 @@ function TagsPanel() {
   );
 }
 
-/**
- * 权限组。
- *
- * 组只勾权限键，不写条件：论坛规模撑不起条件引擎，
- * 每条判定都解释一遍配置会让「谁能做什么」变得没人说得清。
- */
+/** 权限组只勾权限键、不写条件，逐条解释配置会让「谁能做什么」没人说得清 */
 interface GroupDraft {
   slug: string;
   name: string;
@@ -1982,7 +2032,7 @@ export function GroupsPanel() {
               <p className="text-sm font-medium">权限</p>
               {permissionGroups.map((group) => (
                 <div key={group.category} className="space-y-1.5">
-                  <p className="text-2xs uppercase tracking-wide text-subtle-foreground">
+                  <p className="text-2xs text-subtle-foreground">
                     {group.category}
                   </p>
                   {group.items.map((permission) => (
@@ -2042,7 +2092,7 @@ export function GroupsPanel() {
             {(search.data?.users ?? []).map((item: AdminUserItem) => (
               <label
                 key={item.id}
-                className="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 hover:bg-card-hover"
+                className="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 transition-colors hover:bg-card-hover"
               >
                 <Checkbox
                   checked={selected.includes(item.id)}

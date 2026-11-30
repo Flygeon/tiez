@@ -1,4 +1,9 @@
+import { and, eq } from "drizzle-orm";
+import { db } from "../../db/client.ts";
+import { directMessages } from "../../db/schema.ts";
+import { publishToUsers } from "../../lib/sse.ts";
 import { forbidden, notFound, validationFailed } from "../../lib/errors.ts";
+import { getTrustLevelLimits } from "../user/trust.ts";
 import type { SessionUser } from "../../lib/session.ts";
 import {
   blockUser,
@@ -13,14 +18,7 @@ import {
   unreadMessageCount,
 } from "./repo.ts";
 
-/**
- * 私信的业务逻辑。
- *
- * 三条边界，都在这里而不是路由里：
- *   1. 不能给自己发（否则「未读」永远清不掉，角标会一直亮着）；
- *   2. 屏蔽是双向的：只要任一方向存在屏蔽，两个人都发不出；
- *   3. 打开对话即已读 —— 已读是「看到了」这一事实，不该再要一次点击。
- */
+/** 私信业务逻辑：不能给自己发，屏蔽双向生效，打开对话即已读。 */
 
 const MESSAGE_MAX_LENGTH = 2000;
 const MESSAGE_PAGE_LIMIT = 100;
@@ -57,9 +55,7 @@ export async function getConversations(user: SessionUser): Promise<{ conversatio
   };
 }
 
-/*** 找一个人。已注销的账号不接受新私信，但对话历史仍然打不开 —— 与「不存在」同一个回答。
- * 分开说会泄露「这个号曾经存在」，而对方已经注销，这个信息没有用处。
- */
+/** 找人；已注销账号与不存在同一回答，避免泄露该号曾存在。 */
 async function findPeer(handle: string) {
   const peer = await findUserByHandleAnyStatus(handle);
   if (!peer || peer.status === "deleted") throw notFound("成员不存在");
@@ -111,7 +107,24 @@ export async function sendMessage(
     throw forbidden("你们之间暂时无法发送私信");
   }
 
+  const limits = await getTrustLevelLimits(user.trustLevel);
+  if (limits.dmMode === "reply_only") {
+    const incoming = await db
+      .select({ id: directMessages.id })
+      .from(directMessages)
+      .where(and(eq(directMessages.senderId, peer.id), eq(directMessages.recipientId, user.id)))
+      .limit(1);
+    if (incoming.length === 0) {
+      throw forbidden("当前信任等级仅支持回复已给你发过私信的成员");
+    }
+  }
+
   const row = await insertMessage({ senderId: user.id, recipientId: peer.id, body: text });
+  try {
+    publishToUsers([peer.id], "message", { fromHandle: user.handle });
+  } catch {
+    // 实时推送失败不影响私信落库
+  }
   return { id: row.id, createdAt: row.createdAt.toISOString() };
 }
 

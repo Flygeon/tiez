@@ -1,28 +1,15 @@
 import type { ComponentType, ReactNode } from "react";
 import {
+  lazy as PreactLazy,
   LocationProvider as PreactLocationProvider,
   Route as PreactRoute,
   Router as PreactRouter,
+  useLocation as usePreactLocation,
 } from "preact-iso";
 import { QueryClientProvider as PreactQueryClientProvider } from "@tanstack/preact-query";
 import type { QueryClient } from "@tanstack/preact-query";
 
-/**
- * 这里放的是全应用唯一一处「Preact 类型 → React 类型」的收敛点。
- *
- * 为什么会有这个问题：设计系统（packages/design-system）是用 React 类型写的
- * ——它声明 props 用的是 React.ReactNode、React.AnchorHTMLAttributes 之类。
- * 而 preact-iso 与 @tanstack/preact-query 是 Preact 原生库，它们的组件返回
- * preact 的 VNode。两套 VNode 分属不同命名空间，一个 JSX 声明里不可能同时成立：
- * 要么设计系统的 children 类型报错，要么 Preact 组件报 TS2786。
- *
- * 取舍：应用代码与设计系统共用 React 的 JSX 类型（设计系统是 UI 的主体，38 个组件
- * 都按这套写），只在下面这四个「进入 Preact 世界」的组件上换一次类型。
- * 运行时没有任何变化——换掉的只是 TypeScript 眼里的签名，组件还是原来那个。
- *
- * 只有 JSX 元素需要这样处理。hooks（useLocation、useRoute、useQuery、useMutation…）
- * 返回的都是普通对象，类型天然通用，直接 import 用即可。
- */
+/** 全应用唯一的 Preact→React 类型收敛点：只在这里换四个进入 Preact 世界的组件类型，运行时不变 */
 
 export const LocationProvider = PreactLocationProvider as unknown as ComponentType<{
   scope?: string | RegExp;
@@ -37,10 +24,22 @@ export const Router = PreactRouter as unknown as ComponentType<{
 }>;
 
 /**
- * 路由匹配成功后 preact-iso 会 cloneElement 注入这批 props
- * （node_modules/preact-iso/src/router.js:169-176）。
- * 屏幕组件要用路径参数时，从 params 取 —— 例如 /t/:id 就是 params.id。
+ * preact-iso 的 Context 里本来就有 wasPush（router.js 的 handleNav 按 pushState 置位），
+ * 但包自身的类型没声明它，应用层要判断前进/后退只能在这里补一次。
  */
+export interface AppLocation {
+  url: string;
+  path: string;
+  query: Record<string, string>;
+  wasPush: boolean;
+  route: (url: string, replace?: boolean) => void;
+  back: () => void;
+  forward: () => void;
+}
+
+export const useAppLocation = usePreactLocation as unknown as () => AppLocation;
+
+/** preact-iso 路由匹配后 cloneElement 注入 params，屏幕组件从 params 取路径参数 */
 export interface RouteContextProps {
   path?: string;
   query?: Record<string, string>;
@@ -58,3 +57,17 @@ export const QueryClientProvider = PreactQueryClientProvider as unknown as Compo
   client: QueryClient;
   children?: ReactNode;
 }>;
+
+/**
+ * 路由级懒加载。preact-iso 的 lazy 只认 default 导出（内部是 `(m && m.default) || m`），
+ * 我们的屏都是命名导出，所以 load 允许直接返回组件本身：import(...).then((m) => m.XxxScreen)。
+ *
+ * 挂起时 Router 会保留上一个路由，所以站内跳转不会闪空白；但**首次访问**没有上一个路由，
+ * 命中懒加载屏的深链接会短暂空白（外壳 HTML 里没有骨架），首页与 404 因此保持急加载。
+ */
+export const lazy = PreactLazy as unknown as (
+  load: () => Promise<
+    | ComponentType<RouteContextProps>
+    | { default: ComponentType<RouteContextProps> }
+  >,
+) => ComponentType<RouteContextProps>;

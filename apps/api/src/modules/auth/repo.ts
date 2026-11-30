@@ -2,18 +2,14 @@ import { and, desc, eq, gt, isNull, ne, sql } from "drizzle-orm";
 import { db } from "../../db/client.ts";
 import { sessions, users } from "../../db/schema.ts";
 
-/**
- * 账号的数据访问。
- *
- * 这里只做「按某个条件取一行 / 写一行」，不含任何业务判断。
- * 「重复注册该报哪个错」是 service 的事——repo 只管事实：这个 handle 存在吗。
- */
+/** 账号数据访问：只做按条件取一行或写一行，不含业务判断 */
 
 export interface UserCredentialRow {
   id: string;
   handle: string;
   displayName: string;
-  email: string;
+  /** null = 还没绑定邮箱（管理员建号、OAuth 账号）。 */
+  email: string | null;
   /** null = 走 OAuth 建出来、从没设过密码的账号。 */
   passwordHash: string | null;
   role: "member" | "veteran" | "moderator" | "admin";
@@ -22,6 +18,7 @@ export interface UserCredentialRow {
   bio: string | null;
   avatarUrl: string | null;
   emailVerifiedAt: Date | null;
+  emailNotify: boolean;
 }
 
 const CREDENTIAL_COLUMNS = {
@@ -36,14 +33,10 @@ const CREDENTIAL_COLUMNS = {
   bio: users.bio,
   avatarUrl: users.avatarUrl,
   emailVerifiedAt: users.emailVerifiedAt,
+  emailNotify: users.emailNotify,
 };
 
-/**
- * 按 handle 或邮箱取账号。
- *
- * 两条路都走 lower() 比较：唯一索引建在 lower(handle) 上，
- * 这里写成等值比较才用得上索引；写成 handle = $1 会全表扫。
- */
+/** 两条路都走 lower() 比较，唯一索引建在 lower(handle) 上，等值比较才用得上索引 */
 export async function findUserByIdentifier(identifier: string): Promise<UserCredentialRow | null> {
   const rows = await db
     .select(CREDENTIAL_COLUMNS)
@@ -61,11 +54,7 @@ export async function findUserById(id: string): Promise<UserCredentialRow | null
   return rows[0] ?? null;
 }
 
-/**
- * 按邮箱查账号。
- *
- * 找回密码用它。查不到也要装作查到了 —— 见 auth/service.ts 里的说明。
- */
+/** 找回密码用；查不到也要装作查到了，见 auth/service.ts */
 export async function findUserByEmail(email: string): Promise<UserCredentialRow | null> {
   const rows = await db
     .select(CREDENTIAL_COLUMNS)
@@ -105,7 +94,7 @@ export async function emailExists(email: string): Promise<boolean> {
 export async function insertUser(input: {
   handle: string;
   displayName: string;
-  email: string;
+  email: string | null;
   passwordHash: string;
 }): Promise<{ id: string; handle: string; displayName: string }> {
   const rows = await db
@@ -125,7 +114,7 @@ export async function insertUser(input: {
 
 export async function updateProfile(
   userId: string,
-  patch: { displayName?: string; bio?: string; handle?: string; avatarUrl?: string | null },
+  patch: { displayName?: string; bio?: string; handle?: string; avatarUrl?: string | null; emailNotify?: boolean },
 ): Promise<void> {
   await db
     .update(users)
@@ -140,17 +129,8 @@ export async function updatePasswordHash(userId: string, passwordHash: string): 
     .where(eq(users.id, userId));
 }
 
-/**
- * 改密码后踢掉其它会话。
- *
- * keepSessionId 是当前这次请求的会话——把用户自己也踢下线会让人以为改密码失败了。
- */
-/**
- * 列出仍然有效的会话。
- *
- * 过期行不返回：用户看到「3 台设备登录中」里有一条早已失效的记录，
- * 只会让他以为账号被人占着。清理过期行是另一件事（见 sessions_expires_at_idx）。
- */
+/** 改密码后踢掉其它会话，keepSessionId 是当前会话，不能把用户自己也踢下线 */
+/** 列出仍然有效的会话，过期行不返回 */
 export interface SessionListRow {
   id: string;
   createdAt: Date;
@@ -173,12 +153,7 @@ export async function listSessions(userId: string): Promise<SessionListRow[]> {
     .orderBy(desc(sessions.createdAt));
 }
 
-/**
- * 踢掉某一个会话。
- *
- * 条件里带 user_id：不这样的话，知道别人会话 id 的人就能把对方踢下线
- * （会话 id 是高熵随机值，但这个判断不该依赖「猜不到」）。
- */
+/** 条件里必须带 user_id，否则知道别人会话 id 就能把对方踢下线 */
 export async function revokeSession(userId: string, sessionId: string): Promise<boolean> {
   const deleted = await db
     .delete(sessions)

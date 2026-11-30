@@ -7,16 +7,7 @@ import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { SESSION_COOKIE } from "../apps/api/src/lib/session.ts";
 import { buildServer } from "../apps/api/src/server.ts";
 
-/**
- * 举报链路的集成测试。
- *
- * **为什么要它**：举报是普通用户唯一能主动触发的治理动作，而它有三个容易写错的点 ——
- * 理由词表（自由文本会让队列无法统计）、自举报（噪音）、重复举报（唯一索引撞成 500）。
- * 三条都不会抛到用户看得懂的地方，所以各写一个用例。
- *
- * **为什么处置也在这里测**：举报的终点是「维护者处理完、举报人收到回告」。
- * 只测「能提交」等于只测了前半段，而回告是这条链路存在的理由。
- */
+/** 举报链路：词表校验、防自举报与重复举报，以及处置后举报人收到回告。 */
 
 const PASSWORD = "test-password-12345";
 
@@ -137,8 +128,7 @@ describe("举报链路", () => {
       tags: [],
     });
     assert.equal(created.statusCode, 201, "建主题失败：" + created.body);
-    // 建主题的响应是 { threadId, postId, floor } —— 首楼 id 已经给了，
-    // 不需要再 GET 一次详情。
+    // 建主题响应含 { threadId, postId, floor }，首楼 id 不必再 GET 详情。
     const body = JSON.parse(created.body);
     threadId = body.threadId;
     authorPostId = body.postId;

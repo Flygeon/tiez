@@ -14,15 +14,7 @@ import {
 import { useLocation } from "preact-iso";
 import { ApiError, apiSend } from "@/lib/api";
 
-/**
- * 申请重设密码。
- *
- * 这一屏的回答永远是同一句 —— 服务端对「有这个邮箱」和「没有」都回 202。
- * 前端也不能自作聪明地区分：一旦这里出现「这个邮箱没注册过」，
- * 服务端那层防护就等于白做。
- *
- * 不套外壳：来这一页的人通常已经掉线了。
- */
+/** 服务端对有无该邮箱都回 202，前端不能区分，否则防枚举失效；此页也不套外壳 */
 export function ForgotPasswordScreen() {
   const { route } = useLocation();
 

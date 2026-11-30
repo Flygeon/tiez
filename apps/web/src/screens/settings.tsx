@@ -13,13 +13,9 @@ import {
   FieldLabel,
   Input,
   RelativeTime,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
   Skeleton,
   Spinner,
+  Switch,
   Textarea,
 } from "@flygeon/design-system";
 import { useLocation } from "preact-iso";
@@ -27,10 +23,10 @@ import { useMutation } from "@tanstack/preact-query";
 import { ApiError, apiSend, apiUpload } from "@/lib/api";
 import { useSession } from "@/features/auth/session";
 import { EmailChangeCard } from "@/features/auth/email-change-card";
+import { NotifySettingsCard } from "./notify-settings-card";
 import { OAuthSettingsCard } from "@/features/auth/oauth-settings";
 import { PasskeySettings } from "@/features/auth/passkey-settings";
 import {
-  useMyTitles,
   usePublicConfig,
   useRevokeOtherSessions,
   useRevokeSession,
@@ -38,10 +34,7 @@ import {
 } from "@/features/search/queries";
 import type { SessionUser } from "@/lib/types";
 
-/**
- * 后台的格式枚举 → file input 的 accept。
- * 这里只用来提前过滤文件选择器，真正的判型在服务端按 magic bytes 做。
- */
+/** 只用来提前过滤文件选择器，真正判型在服务端按 magic bytes */
 const AVATAR_ACCEPT: Readonly<Record<string, string>> = {
   all: "image/png,image/jpeg,image/webp",
   "png-jpeg": "image/png,image/jpeg",
@@ -50,13 +43,7 @@ const AVATAR_ACCEPT: Readonly<Record<string, string>> = {
   webp: "image/webp",
 };
 
-/**
- * 个人设置。
- *
- * 三块：资料（显示名 / 简介）、密码、登录设备。
- * 改密码与踢线都会让会话消失 —— 这一点必须在按钮旁说清楚，
- * 否则用户会以为自己被登出了。
- */
+/** 改密码与踢线都会让会话消失，按钮旁必须说清，否则用户以为自己被登出 */
 
 export function SettingsScreen() {
   const { user, isPending, setUser, logout } = useSession();
@@ -69,6 +56,7 @@ export function SettingsScreen() {
   const [handle, setHandle] = useState(user?.handle ?? "");
   const [displayName, setDisplayName] = useState(user?.displayName ?? "");
   const [bio, setBio] = useState(user?.bio ?? "");
+  const [emailNotify, setEmailNotify] = useState(user?.emailNotify ?? false);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [profileSaved, setProfileSaved] = useState(false);
 
@@ -79,17 +67,11 @@ export function SettingsScreen() {
   const [avatarDirty, setAvatarDirty] = useState(false);
   const [avatarError, setAvatarError] = useState<string | null>(null);
 
-  // 头衔选择：空串表示「这次没动过」，展示值退回当前头衔或 auto。
-  const [titleChoice, setTitleChoice] = useState("");
-  const titles = useMyTitles(Boolean(user));
-  const selectedTitle = titleChoice || (user?.title?.id ?? "auto");
-
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [passwordDone, setPasswordDone] = useState<number | null>(null);
-  // 无密码账号（第三方登录建号）第一次设密码，与「改密码」是两条不同的路径：
-  // 后者要校验当前密码，前者没有当前密码可校验，靠登录态 + 邮箱已验证兜底。
+  // 第三方登录建的账号没有当前密码可校验，设密码靠登录态加邮箱已验证兜底
   const [passwordSet, setPasswordSet] = useState(false);
 
   const [deviceError, setDeviceError] = useState<string | null>(null);
@@ -98,17 +80,14 @@ export function SettingsScreen() {
   const revokeOthers = useRevokeOtherSessions();
 
   const saveProfile = useMutation<{ user: SessionUser }, unknown, void>({
-    mutationFn: () => {
-      const currentTitleId = user?.title?.id ?? null;
-      const nextTitleId = selectedTitle === "auto" ? null : selectedTitle;
-      return apiSend("PATCH", "/api/users/me", {
+    mutationFn: () =>
+      apiSend("PATCH", "/api/users/me", {
         displayName,
         bio,
+        emailNotify,
         ...(avatarDirty ? { avatarUrl: avatarUrl.trim() } : {}),
         ...(handleChangeEnabled && handle !== user?.handle ? { handle } : {}),
-        ...(nextTitleId !== currentTitleId ? { titleId: nextTitleId } : {}),
-      });
-    },
+      }),
     onSuccess: (data) => {
       setUser(data.user);
       setAvatarDirty(false);
@@ -239,8 +218,7 @@ export function SettingsScreen() {
     revokeSession.mutate(
       { id },
       {
-        // 踢掉的是自己当前这条：服务端已清 cookie，本地登录态也要跟着清，
-        // 否则界面还显示着头像，下一次点击才发现 401。
+        // 踢掉当前这条时服务端已清 cookie，本地登录态也要跟着清，否则下一次点击才发现 401
         onSuccess: (data) => {
           if (data.current) void logout();
         },
@@ -356,22 +334,6 @@ export function SettingsScreen() {
               />
             </Field>
             <Field>
-              <FieldLabel htmlFor="title">头衔</FieldLabel>
-              <Select value={selectedTitle} onValueChange={setTitleChoice}>
-                <SelectTrigger id="title" aria-label="头衔">
-                  <SelectValue placeholder="自动" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="auto">自动（按活跃度）</SelectItem>
-                  {(titles.data?.available ?? []).map((title) => (
-                    <SelectItem key={title.id} value={title.id}>
-                      {title.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-            <Field>
               <FieldLabel htmlFor="bio">简介</FieldLabel>
               <Textarea
                 id="bio"
@@ -380,8 +342,15 @@ export function SettingsScreen() {
                 value={bio}
                 onInput={(event) => setBio((event.target as HTMLTextAreaElement).value)}
               />
-
             </Field>
+            <div className="flex items-center justify-between gap-2">
+              <FieldLabel htmlFor="emailNotify">接收被回复与 @ 提及的邮件提醒</FieldLabel>
+              <Switch
+                id="emailNotify"
+                checked={emailNotify}
+                onCheckedChange={setEmailNotify}
+              />
+            </div>
             <Button type="submit" variant="primary" size="sm" disabled={saveProfile.isPending}>
               {saveProfile.isPending ? <Spinner className="size-4" /> : null}
               保存资料
@@ -390,6 +359,8 @@ export function SettingsScreen() {
 
         </CardContent>
       </Card>
+
+      <NotifySettingsCard />
 
       <div className="mt-4">
         <EmailChangeCard />

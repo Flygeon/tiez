@@ -6,14 +6,7 @@ import { closeDb, db, pingDb } from "../apps/api/src/db/client.ts";
 import { users } from "../apps/api/src/db/schema.ts";
 import { hashPassword } from "../apps/api/src/lib/password.ts";
 
-/**
- * M7：站点设置的「出口」与「闸门」。
- *
- * 这里测的全是别处测不到的东西：
- *   - 页脚 HTML 是管理员输入的 HTML，出口必须清洗（否则全站每页都有 XSS）
- *   - 地址类设置要过协议白名单（javascript: 进了 <img src> 就能执行）
- *   - 限速的时间窗与次数真的来自设置，而不是注册路由时写死的常量
- */
+/** 站点设置出口：页脚 HTML 必须清洗、地址过协议白名单、限速取自设置。 */
 
 const PASSWORD = "test-password-12345";
 

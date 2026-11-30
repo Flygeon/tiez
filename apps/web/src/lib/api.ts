@@ -1,10 +1,4 @@
-/**
- * 与 API 的唯一通道。
- *
- * 前端不认识数据库，也不自己拼 SQL；它只知道第 6 节的 HTTP 契约。
- * 所有请求都写相对路径（/api/...），由 Vite 的 proxy 转到 API 进程 ——
- * 这样浏览器眼里永远是同源请求：不触发 CORS 预检，cookie 同站，域名换了也成立。
- */
+/** 前端只认 HTTP 契约，所有请求走相对路径由 Vite proxy 转，浏览器同源不触发 CORS */
 
 /** API 的错误响应体形状。见 6.1 的错误码表。 */
 export interface ApiErrorBody {
@@ -29,12 +23,7 @@ export class ApiError extends Error {
   }
 }
 
-/**
- * 把一次 fetch 的结果翻译成「值或异常」。
- *
- * fetch 只在网络层失败时 reject；4xx / 5xx 是 resolve 的。
- * 不在这里把非 2xx 转成异常的话，调用方会拿到一个「成功」的空对象。
- */
+/** fetch 只在网络层失败时 reject，4xx/5xx 是 resolve 的，非 2xx 必须在这里转成异常 */
 async function unwrap<T>(response: Response): Promise<T> {
   // 204 没有响应体，直接 text() 会得到空串，后面 JSON.parse 会抛。
   if (response.status === 204) return undefined as T;
@@ -67,30 +56,17 @@ export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> 
   const response = await fetch(path, {
     method: "GET",
     headers: { Accept: "application/json" },
-    // 同源请求默认就会带上 cookie，但显式写出来是为了让后面加跨域部署时不用回头改。
     credentials: "same-origin",
     signal,
   });
   return unwrap<T>(response);
 }
 
-/**
- * CSRF 令牌缓存。
- *
- * 存内存不存 cookie：cookie 会被浏览器自动发送，那样就不构成
- * 「只有我这一页能拿到」的证明 —— 而这正是 CSRF 令牌要证明的东西。
- * 页面刷新后重新取一次，代价是一个来回。
- */
+/** CSRF 令牌只存内存不存 cookie，页面刷新后重新取一次 */
 let csrfToken: string | null = null;
 let csrfPending: Promise<string | null> | null = null;
 
-/**
- * 取（或复用）CSRF 令牌。
- *
- * 用 pending Promise 合并并发请求：一屏同时发 3 个写请求时，
- * 不该去取 3 次令牌 —— 那既浪费又会因为「每次生成新令牌」
- * 让前两个请求的令牌立刻失效。
- */
+/** 用 pending Promise 合并并发取令牌，否则每次生成新令牌会让前两个请求失效 */
 async function ensureCsrfToken(): Promise<string | null> {
   if (csrfToken) return csrfToken;
   if (csrfPending) return csrfPending;
@@ -122,12 +98,7 @@ export function resetCsrfToken(): void {
   csrfPending = null;
 }
 
-/**
- * 上传一个文件。
- *
- * 单独一个函数而不是塞进 apiSend：multipart 的 Content-Type 必须由浏览器
- * 自己写（里面带 boundary），手写一个 application/json 会让整个请求失效。
- */
+/** multipart 的 Content-Type 必须由浏览器写（带 boundary），不能套用 apiSend 的 JSON 头 */
 export async function apiUpload<T>(path: string, file: File): Promise<T> {
   const token = await ensureCsrfToken();
   const body = new FormData();
@@ -148,15 +119,7 @@ export async function apiUpload<T>(path: string, file: File): Promise<T> {
   return unwrap<T>(response);
 }
 
-/**
- * 写操作的统一入口。
- *
- * 写成 mutation 而不是给每个接口各来一个函数，是因为「带上 cookie、
- * 带上 CSRF 令牌、设为 JSON、把错误翻成 ApiError」这几件事对每个写接口都一样。
- * 各写一遍的话，早晚有一个忘了其中一项，而那一项失效是静默的。
- *
- * body 可以是 undefined（DELETE 与某些空 body 的 POST）。
- */
+/** 写操作统一入口：带 cookie、CSRF 令牌、JSON 与统一的 ApiError；body 可为 undefined */
 export async function apiSend<T>(
   method: "POST" | "PUT" | "PATCH" | "DELETE",
   path: string,
@@ -175,10 +138,7 @@ export async function apiSend<T>(
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 
-  /**
-   * 403 且带 validation_failed：说明 CSRF 令牌过期或无效。
-   * 丢掉缓存，下次请求会重新取 —— 用户不必手动刷新页面。
-   */
+  /** 403 且 validation_failed 说明 CSRF 令牌失效，丢掉缓存让下次重新取 */
   if (response.status === 403) {
     resetCsrfToken();
   }

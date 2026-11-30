@@ -6,12 +6,7 @@ import {
   releaseInvitation,
 } from "./repo.ts";
 
-/**
- * 邀请码的生成与核销。
- *
- * 字母表去掉了 I / O / 0 / 1：这几对在握手写、口头念的时候必然出错，
- * 而邀请码正是靠人传给人的东西 —— 一张要念三遍才对的码等于没有。
- */
+/** 邀请码生成与核销；字母表去掉 I/O/0/1，因其靠人口头传递。 */
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_LENGTH = 16;
 
@@ -24,12 +19,7 @@ export function generateInvitationCode(): string {
   return code;
 }
 
-/**
- * 归一化用户输入的邀请码：去掉空格与连字符、转大写。
- *
- * 码在库里只存一种形态（大写、无分隔）。展示时补连字符只是排版，
- * 所以复制粘贴回来时带不带分隔符都该能用 —— 否则「明明一样却提示无效」。
- */
+/** 归一化输入码：去空格与连字符、转大写，库内只存这一种形态。 */
 export function normalizeInvitationCode(raw: string): string {
   return raw.replace(/[\s-]/g, "").toUpperCase();
 }
@@ -39,10 +29,7 @@ export interface ConsumedInvitation {
   code: string;
 }
 
-/**
- * 核销一张邀请码。不可用时抛 422，字段指向 inviteCode ——
- * 注册表单要能把错误显示在那一格上，而不是弹一条不知道哪错了的提示。
- */
+/** 核销邀请码，不可用时 422 且字段指向 inviteCode 以便表单就地显示。 */
 export async function consumeInvitationCode(raw: string): Promise<ConsumedInvitation> {
   const normalized = normalizeInvitationCode(raw);
   if (normalized.length === 0) {

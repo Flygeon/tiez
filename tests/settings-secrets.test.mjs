@@ -6,21 +6,7 @@ import { siteSettings, users } from "../apps/api/src/db/schema.ts";
 import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { buildServer } from "../apps/api/src/server.ts";
 
-/**
- * 敏感设置项与配置导出/导入的集成测试。
- *
- * **为什么要它**：这一块出错的方式都很安静 —— 密钥被原样回显到接口里、
- * 「留空保存」把没重填的密钥清掉、导出文件里带着密文或明文、导入把未知键
- * 当默认值吞掉。这些都不会抛异常，只会在某一天变成「我的 SMTP 怎么没了」
- * 或者「凭据怎么进了备份文件」。所以每一条都要有断言盯着。
- *
- * **为什么不验环境变量回退**：回退链在 env.ts 解析时就定型了，而本文件的
- * 静态 import 会被提升到模块体之前，改 process.env 已经太晚。那份用例单独
- * 放在 settings-fallback.test.mjs 里，用动态 import 在解析前设好变量。
- *
- * **为什么要清空 site_settings**：设置是全局的，本文件写入的密钥与标题
- * 会跨文件生效；after 里清空让站点回到默认值。
- */
+/** 敏感设置：密钥不回显、留空不清空、导出带密文、导入不吞未知键。 */
 
 const PASSWORD = "test-password-12345";
 const SMTP_URL = "smtp://mailer:sup3r-s3cret@localhost:2525";

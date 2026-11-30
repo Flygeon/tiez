@@ -7,19 +7,7 @@ import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { SESSION_COOKIE } from "../apps/api/src/lib/session.ts";
 import { buildServer } from "../apps/api/src/server.ts";
 
-// 后台标签管理（列表 / 改名 / 合并）与删板块的端到端测试。
-//
-// 覆盖：
-//   - GET /api/admin/tags 的结构、排序、?q= 过滤，以及三种身份（admin / 普通成员 /
-//     只授 admin:tags 的成员）的差别 —— 最后一种还要证明权限是分开的：
-//     能看标签，但进不了 /api/admin/settings
-//   - PATCH /api/admin/tags/:id 改名落库、撞唯一索引 409、不存在 404、空 body 422
-//   - POST /api/admin/tags/:id/merge 真正交接关系行、删掉 source、按关系表重算
-//     target 的 usage_count，并覆盖自身合并 422 / 不存在 404 / 未授权 403
-//   - DELETE /api/admin/boards/:id 空板块可删、有主题被拒、不存在 404、无权限 403
-//
-// 账号用 drizzle 直接插入，handle 统一 g_ 前缀，after 里按前缀清理：
-// 用户软删并改名（posts.author_id 是 restrict、audit_logs 有触发器，硬删不掉）。
+// 后台标签/板块管理端到端测试：三种身份权限差异、失败码，账号 g_ 前缀且只能软删改名。
 
 const PASSWORD = "test-password-12345";
 const THREAD_BODY = "这是一段用于验证后台标签与板块管理的正文内容，长度足够通过服务端的正文长度校验。";
@@ -122,8 +110,7 @@ async function cleanup() {
         "and not exists (select 1 from thread_tags tt where tt.tag_id = tags.id)",
     ),
   );
-  // 软删 + 改名：posts.author_id restrict、audit_logs 触发器都挡着物理删除。
-  // handle 是 varchar(32)，只拼 uuid 前 16 位，拼满 36 位会报 22001。
+  // 软删并改名：posts.author_id restrict 与 audit_logs 触发器都挡物理删除；handle 只拼 uuid 前 16 位。
   await db.execute(
     sql.raw(
       "update users set status = 'deleted', " +

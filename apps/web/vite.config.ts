@@ -29,6 +29,23 @@ export default defineConfig({
       { find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) },
     ],
   },
+  build: {
+    rollupOptions: {
+      output: {
+        /**
+         * 框架层单独成块：应用代码几乎天天改，preact / preact-iso / 查询层几个月才动一次。
+         * 拆开后发版只有应用块换哈希，框架块继续命中浏览器缓存——
+         * 在慢速网络上，这是发版后首屏差别最大的一笔。
+         */
+        manualChunks(id: string) {
+          if (!id.includes("node_modules")) return;
+          if (/node_modules[\\/](@tanstack[\\/]preact-query|preact|preact-iso)[\\/]/.test(id)) {
+            return "framework";
+          }
+        },
+      },
+    },
+  },
   server: {
     port: 9178,
     host: "0.0.0.0",

@@ -1,19 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
-/**
- * 改邮箱的集成测试。
- *
- * **为什么要从信里抠令牌**：新地址没被点开之前不能生效，令牌只存在于那封信里 ——
- * 不把它取出来，就没有第二条路走完「确认」这一步。这也顺带保证令牌不进响应体。
- *
- * **为什么先设 MAIL_LOG 再动态 import**：ESM 的静态 import 会被提升到模块体之前，
- * 那时 env.ts 已经按「没有 MAIL_LOG」解析完了，配置读不回来。
- *
- * **为什么每个请求换一个 remoteAddress**：限流是按 IP 计的（改邮箱 3 次/3 分钟、
- * 登录 5 次/分钟）。用例之间共用 127.0.0.1 会让后一个用例撞上前一个留下的
- * 计数，失败原因变成「限额」而不是被测的行为。
- */
+/** 改邮箱：未输码前新址不生效，6 位码只发到新地址；须先设 MAIL_LOG 再动态 import。 */
 
 process.env.MAIL_LOG = "true";
 
@@ -29,8 +17,8 @@ const PASSWORD = "test-password-12345";
 const NEW_PASSWORD = "no-password-account-98765";
 
 let app;
-/** 上一段用例从信里抠出来的令牌；确认用例要用它，所以跨用例存着。 */
-let pendingToken = "";
+/** 上一段用例从信里抠出来的验证码；确认用例要用它，所以跨用例存着。 */
+let pendingCode = "";
 const jars = new Map();
 const csrfTokens = new Map();
 let ipSeq = 0;
@@ -96,10 +84,11 @@ function mailTo(address) {
   return list[list.length - 1];
 }
 
-function tokenFrom(mail, route) {
+/** 从邮件正文里取出 6 位验证码：正文里那一行只有码本身。 */
+function codeFrom(mail) {
   assert.ok(mail, "应该发出了一封信");
-  const match = new RegExp(route + "\\?token=([A-Za-z0-9_-]+)").exec(mail.text);
-  assert.ok(match, "邮件正文里找不到 " + route + " 的令牌：" + mail.text);
+  const match = /^\s*(\d{6})\s*$/m.exec(mail.text);
+  assert.ok(match, "邮件正文里找不到 6 位验证码：" + mail.text);
   return match[1];
 }
 
@@ -109,13 +98,7 @@ async function me(key) {
   return JSON.parse(res.body).user;
 }
 
-/**
- * 清场。
- *
- * 这里的账号是直接 insert 进去的（没有注册流程），所以直接物理删除；
- * email_changes 与 sessions 都有级联，但仍然先删一遍 —— 万一某条级联
- * 被改动过，失败原因会停在「删不掉用户」这种看不出所以然的地方。
- */
+/** 清场：账号是直接 insert 的，物理删除；email_changes 与 sessions 仍先显式删一遍。 */
 async function cleanup() {
   const uid = "(select id from users where handle like 'ec\\_%')";
   await db.execute(sql.raw("delete from email_changes where user_id in " + uid));
@@ -149,12 +132,7 @@ before(async () => {
     await attachLogin(account.key, account.handle, PASSWORD);
   }
 
-  /**
-   * 没有密码的账号（第三方登录建出来的那种）。
-   *
-   * 它登录不了 —— 也就拿不到会话。这里直接把会话写进库：被考的是
-   * 「设密码」这一步，不是登录。
-   */
+  /** 无密码账号登录不了，直接把会话写库；被考的是设密码，不是登录。 */
   const nopass = await db
     .insert(users)
     .values({
@@ -185,6 +163,22 @@ before(async () => {
     ipAddress: "10.9.0.2",
   });
   await armSession("ec_unverified", { tiez_session: unverifiedSession.id });
+
+  /** 没有邮箱的账号（管理员建号后的初始状态）：改邮箱一样要收码。 */
+  const noMail = await db
+    .insert(users)
+    .values({
+      handle: "ec_nomail",
+      displayName: "ec_nomail",
+      role: "member",
+      trustLevel: 0,
+    })
+    .returning({ id: users.id });
+  const noMailSession = await createSession(noMail[0].id, {
+    userAgent: "test",
+    ipAddress: "10.9.0.3",
+  });
+  await armSession("ec_nomail", { tiez_session: noMailSession.id });
 });
 
 after(async () => {
@@ -194,26 +188,9 @@ after(async () => {
 });
 
 describe("改邮箱", () => {
-  test("有密码的账号：不传密码或密码不对都是 422，且不发信", async () => {
-    const missing = await write("ec_alpha", "POST", "/api/auth/email/change", {
-      email: "alpha-new@example.test",
-    });
-    assert.equal(missing.statusCode, 422, missing.body);
-    assert.equal(JSON.parse(missing.body).error.fieldErrors[0].field, "password");
-
-    const wrong = await write("ec_alpha", "POST", "/api/auth/email/change", {
-      email: "alpha-new@example.test",
-      password: "definitely-not-the-password",
-    });
-    assert.equal(wrong.statusCode, 422, wrong.body);
-
-    assert.equal(mailTo("alpha-new@example.test"), undefined, "密码不对时不该把信发出去");
-  });
-
-  test("新邮箱已经被别人占用 → 409", async () => {
+  test("新邮箱已经被别人占用 → 409，且不发信", async () => {
     const res = await write("ec_alpha", "POST", "/api/auth/email/change", {
       email: "ec_taken@example.test",
-      password: PASSWORD,
     });
     assert.equal(res.statusCode, 409, res.body);
     assert.match(JSON.parse(res.body).error.message, /已经被使用/);
@@ -222,42 +199,44 @@ describe("改邮箱", () => {
   test("填的是当前邮箱本身（大小写不同）→ 422", async () => {
     const res = await write("ec_alpha", "POST", "/api/auth/email/change", {
       email: "EC_Alpha@example.test",
-      password: PASSWORD,
     });
     assert.equal(res.statusCode, 422, res.body);
     assert.match(JSON.parse(res.body).error.message, /当前邮箱/);
   });
 
-  test("提交之后：旧邮箱仍能登录，me 带 pendingEmail，信里有确认链接", async () => {
+  test("提交之后：旧邮箱仍能登录，me 带 pendingEmail，验证码发到新地址", async () => {
     const res = await write("ec_alpha", "POST", "/api/auth/email/change", {
       email: "alpha-new@example.test",
-      password: PASSWORD,
     });
     assert.equal(res.statusCode, 202, res.body);
     assert.deepEqual(JSON.parse(res.body), { pendingEmail: "alpha-new@example.test" });
 
     const current = await me("ec_alpha");
-    assert.equal(current.email, "ec_alpha@example.test", "确认之前地址不该变");
-    assert.equal(current.pendingEmail, "alpha-new@example.test", "me 要能告诉前端「有一封在等确认」");
+    assert.equal(current.email, "ec_alpha@example.test", "输码之前地址不该变");
+    assert.equal(current.pendingEmail, "alpha-new@example.test", "me 要能告诉前端「有一个码在等」");
 
     const oldLogin = await inject({
       method: "POST",
       url: "/api/auth/login",
       payload: { identifier: "ec_alpha@example.test", password: PASSWORD },
     });
-    assert.equal(oldLogin.statusCode, 200, "确认之前旧邮箱必须还能登录");
+    assert.equal(oldLogin.statusCode, 200, "输码之前旧邮箱必须还能登录");
 
     const mail = mailTo("alpha-new@example.test");
-    assert.ok(mail, "提交之后必须给新地址发确认信");
+    assert.ok(mail, "提交之后必须给新地址发码");
     assert.match(mail.subject, /确认/);
-    pendingToken = tokenFrom(mail, "/confirm-email");
+    assert.match(mail.text, /10 分钟/, "信里要说清码多久失效");
+    pendingCode = codeFrom(mail);
   });
 
-  test("确认之后：新邮箱生效并标记已验证，旧邮箱登不上，同一链接不能再用", async () => {
-    const res = await inject({
-      method: "POST",
-      url: "/api/auth/email/change/confirm",
-      payload: { token: pendingToken },
+  test("确认之后：新邮箱生效并标记已验证，旧邮箱登不上，同一个码不能再用", async () => {
+    const wrong = await write("ec_alpha", "POST", "/api/auth/email/change/confirm", {
+      code: pendingCode === "000000" ? "111111" : "000000",
+    });
+    assert.equal(wrong.statusCode, 422, "填错的码不该通过");
+
+    const res = await write("ec_alpha", "POST", "/api/auth/email/change/confirm", {
+      code: pendingCode,
     });
     assert.equal(res.statusCode, 200, res.body);
     assert.equal(JSON.parse(res.body).email, "alpha-new@example.test");
@@ -284,27 +263,28 @@ describe("改邮箱", () => {
     });
     assert.equal(newLogin.statusCode, 200, "新邮箱必须能登录：" + newLogin.body);
 
-    const stale = await read("ec_alpha", "/api/auth/me");
-    assert.equal(JSON.parse(stale.body).user, null, "改完邮箱应当把旧会话全部作废");
+    const stillIn = await read("ec_alpha", "/api/auth/me");
+    assert.equal(
+      JSON.parse(stillIn.body).user.email,
+      "alpha-new@example.test",
+      "换邮箱当场生效，本人这个会话不该被踢下线",
+    );
 
-    const again = await inject({
-      method: "POST",
-      url: "/api/auth/email/change/confirm",
-      payload: { token: pendingToken },
+    const again = await write("ec_alpha", "POST", "/api/auth/email/change/confirm", {
+      code: pendingCode,
     });
-    assert.equal(again.statusCode, 422, "同一个链接不能用第二次");
+    assert.equal(again.statusCode, 422, "同一个码不能用第二次");
 
     await attachLogin("ec_alpha", "alpha-new@example.test", PASSWORD);
   });
 
-  test("取消待确认之后 pendingEmail 回到 null，那封信里的链接也失效", async () => {
+  test("取消待确认之后 pendingEmail 回到 null，那个码也失效", async () => {
     const res = await write("ec_alpha", "POST", "/api/auth/email/change", {
       email: "alpha-second@example.test",
-      password: PASSWORD,
     });
     assert.equal(res.statusCode, 202, res.body);
 
-    const oldToken = tokenFrom(mailTo("alpha-second@example.test"), "/confirm-email");
+    const oldCode = codeFrom(mailTo("alpha-second@example.test"));
     const beforeCancel = await me("ec_alpha");
     assert.equal(beforeCancel.pendingEmail, "alpha-second@example.test");
 
@@ -315,12 +295,10 @@ describe("改邮箱", () => {
     assert.equal(afterCancel.pendingEmail, null);
     assert.equal(afterCancel.email, "alpha-new@example.test", "取消不该动当前邮箱");
 
-    const confirm = await inject({
-      method: "POST",
-      url: "/api/auth/email/change/confirm",
-      payload: { token: oldToken },
+    const confirm = await write("ec_alpha", "POST", "/api/auth/email/change/confirm", {
+      code: oldCode,
     });
-    assert.equal(confirm.statusCode, 422, "取消之后那封信里的链接必须失效");
+    assert.equal(confirm.statusCode, 422, "取消之后那个码必须失效");
   });
 
   test("无密码账号：设密码之后能用新密码登录，当前会话保留", async () => {
@@ -361,6 +339,39 @@ describe("改邮箱", () => {
       newPassword: NEW_PASSWORD,
     });
     assert.equal(again.statusCode, 409, "已经有密码的账号要走「修改密码」");
+  });
+
+  test("没有邮箱的账号：提交新地址也是发码，输对才绑定", async () => {
+    const res = await write("ec_nomail", "POST", "/api/auth/email/change", {
+      email: "nomail-new@example.test",
+    });
+    assert.equal(res.statusCode, 202, res.body);
+    assert.deepEqual(JSON.parse(res.body), { pendingEmail: "nomail-new@example.test" });
+
+    const stillNone = await me("ec_nomail");
+    assert.equal(stillNone.email, null, "输码之前仍然是没邮箱");
+
+    const code = codeFrom(mailTo("nomail-new@example.test"));
+    const confirmed = await write("ec_nomail", "POST", "/api/auth/email/change/confirm", { code });
+    assert.equal(confirmed.statusCode, 200, confirmed.body);
+    assert.equal(JSON.parse(confirmed.body).email, "nomail-new@example.test");
+
+    const current = await me("ec_nomail");
+    assert.equal(current.email, "nomail-new@example.test");
+    assert.equal(current.emailVerified, true, "能收到码就等于验证过了");
+    assert.equal(current.pendingEmail, null, "绑定完不该留下待确认");
+  });
+
+  test("已有邮箱的账号换成新地址仍然只发码、不当场生效", async () => {
+    const res = await write("ec_alpha", "POST", "/api/auth/email/change", {
+      email: "alpha-third@example.test",
+    });
+    assert.equal(res.statusCode, 202, res.body);
+    assert.deepEqual(JSON.parse(res.body), { pendingEmail: "alpha-third@example.test" });
+
+    const current = await me("ec_alpha");
+    assert.equal(current.email, "alpha-new@example.test", "已绑定时邮箱不该被直接写掉");
+    assert.equal(current.pendingEmail, "alpha-third@example.test");
   });
 
   test("邮箱还没验证过的账号设密码 → 403", async () => {

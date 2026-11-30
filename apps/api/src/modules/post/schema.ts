@@ -1,21 +1,8 @@
 import { z } from "zod";
 
-/**
- * 发帖与回复的输入契约。
- *
- * 正文字段叫 bodyHtml 而不是 bodyMd：设计系统的 RichTextEditor 交给我们的
- * 就是 HTML（TipTap 的 getHTML()），中间再转一道 Markdown 只会丢掉对齐、
- * 高亮这类它本来支持的东西。库里仍然存 body_md 那一列（改名成本高且
- * 未来可能接真 Markdown 编辑器），这一版写进去的是同一份 HTML 的副本。
- */
+/** 发帖与回复的输入契约，正文字段 bodyMd 是用户写的 Markdown 原文，HTML 由服务端渲染。 */
 
-/**
- * 长度相关的那几条现在来自站点设置，所以 schema 必须在运行时构造。
- *
- * 原来是模块级的 const —— 那时「正文最多 6 万字」是写死的，改不了。
- * 现在同一个进程里每请求构造一次三个 zod 对象，成本可以忽略；
- * 换来的是一条设置改完立刻生效，而不是「重启后生效」。
- */
+/** 长度相关的 schema 须在运行时按站点设置构造，改设置即刻生效。 */
 export interface PostLimits {
   minPostLength: number;
   maxPostLength: number;
@@ -45,18 +32,13 @@ function baseTagsRule(limits: PostLimits) {
     .max(limits.maxTagsPerThread, "最多选 " + limits.maxTagsPerThread + " 个标签");
 }
 
-/**
- * 发帖时的标签：不给就是空数组。
- *
- * 与 patchThreadSchema 分开写，是因为那边「没给」和「给空数组」是两件事 ——
- * 前者表示「别动标签」，后者表示「把标签全删掉」。默认值会把这两个混成一个。
- */
+/** 发帖标签不给即空数组；与 patch 区分「未给」和「给空数组」。 */
 function tagsRule(limits: PostLimits) {
   return baseTagsRule(limits).default([]);
 }
 
-/** 主题类型。提问帖才允许采纳答案，公告只对维护者开放，投票帖带选项。 */
-export const THREAD_KINDS = ["discussion", "question", "announcement", "poll"] as const;
+/** 主题类型。提问帖才允许采纳答案，公告只对维护者开放，投票帖带选项，抽奖帖由发帖人开奖。 */
+export const THREAD_KINDS = ["discussion", "question", "announcement", "poll", "lottery"] as const;
 
 export type ThreadKindValue = (typeof THREAD_KINDS)[number];
 
@@ -73,12 +55,7 @@ const pollOptionRule = z
   .max(60, "投票选项最多 60 个字符")
   .regex(/^[^\n\r]+$/, "投票选项不能包含换行");
 
-/**
- * 投票选项。
- *
- * 2 到 10 个：一个选项的投票没有意义，十个以上在手机上要滚很久。
- * 这两条上限写死在 schema 里，不跟站点设置走 —— 它是 UI 约束，不是运营参数。
- */
+/** 投票选项限 2–10 个，写死在 schema 里，不跟站点设置走。 */
 const pollOptionsRule = z
   .array(pollOptionRule)
   .min(2, "投票至少要有 2 个选项")
@@ -89,13 +66,19 @@ export function createThreadSchema(limits: PostLimits) {
     .object({
       boardId: z.string().uuid("板块不存在"),
       title: titleRule,
-      bodyHtml: bodyRule(limits),
+      bodyMd: bodyRule(limits),
       tags: tagsRule(limits),
       kind: z.enum(THREAD_KINDS).default("discussion"),
       pollOptions: pollOptionsRule.optional(),
       pollVisibility: z.enum(POLL_VISIBILITIES).default("public"),
+      minTrustLevel: z.number().int().min(0).max(100).default(0),
+      lotteryPrize: z.string().trim().min(1, "奖品名称不能为空").max(120, "奖品名称最多 120 字").optional(),
+      lotteryWinnerCount: z.number().int().min(1).max(20).default(1),
     })
     .superRefine((value, ctx) => {
+      if (value.kind === "lottery" && !value.lotteryPrize) {
+        ctx.addIssue({ code: "custom", path: ["lotteryPrize"], message: "抽奖帖请填写奖品名称" });
+      }
       // 选项属于投票帖：别的类型带选项要么是前端漏清状态，要么是手搓请求。
       if (value.kind !== "poll") {
         if (value.pollOptions !== undefined) {
@@ -130,27 +113,27 @@ export function createThreadSchema(limits: PostLimits) {
 
 export type CreateThreadInput = z.infer<ReturnType<typeof createThreadSchema>>;
 
-/**
- * 改标题 / 标签（PATCH /threads/:id）。
- *
- * 两个字段都可选，但至少要给一个：空请求应当被拒，而不是返回 200 让人以为改成功了。
- */
+/** 改标题 / 标签 / 移动板块：三字段均可选，但至少给一个，空请求应被拒。 */
 export function patchThreadSchema(limits: PostLimits) {
   return z
     .object({
       title: titleRule.optional(),
       tags: baseTagsRule(limits).optional(),
+      boardId: z.string().uuid("板块不存在").optional(),
     })
-    .refine((value) => value.title !== undefined || value.tags !== undefined, {
-      message: "没有要修改的内容",
-    });
+    .refine(
+      (value) => value.title !== undefined || value.tags !== undefined || value.boardId !== undefined,
+      {
+        message: "没有要修改的内容",
+      },
+    );
 }
 
 export type PatchThreadInput = z.infer<ReturnType<typeof patchThreadSchema>>;
 
 export function createPostSchema(limits: PostLimits) {
   return z.object({
-    bodyHtml: bodyRule(limits),
+    bodyMd: bodyRule(limits),
     /** 楼中楼：回复某一层。 */
     replyToId: z.string().uuid().nullish(),
     /** 引用块：把某一层的内容引进来。与 replyTo 可以同时存在。 */
@@ -162,7 +145,7 @@ export type CreatePostInput = z.infer<ReturnType<typeof createPostSchema>>;
 
 export function updatePostSchema(limits: PostLimits) {
   return z.object({
-    bodyHtml: bodyRule(limits),
+    bodyMd: bodyRule(limits),
   });
 }
 

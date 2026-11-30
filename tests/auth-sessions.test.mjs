@@ -7,17 +7,7 @@ import { createSession, SESSION_COOKIE } from "../apps/api/src/lib/session.ts";
 import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { buildServer } from "../apps/api/src/server.ts";
 
-/**
- * 登录设备（设置页「登录设备」卡片）的集成测试。
- *
- * **为什么要它**：这一页给用户的是「踢掉一条会话」的能力，而它失效的方向是静默的 ——
- * 判错了人不会报错，只会把某个陌生设备一直留在列表里，或者反过来把用户自己踢下线。
- * 所以两个方向各测一次：能踢自己的、不能踢别人的。
- *
- * **为什么不用登录来造会话**：登录限流是 5 次/分钟，本文件要好几条会话，
- * 一登录就会把后面的用例推到 429。会话本来就可以直接建（createSession），
- * 走的也是登录之后用的同一行数据。
- */
+/** 登录设备：要能踢自己的会话，不能踢别人的；会话直接建，避免登录限流。 */
 
 const PASSWORD = "test-password-12345";
 
@@ -68,8 +58,7 @@ async function listSessions(client) {
 async function cleanup() {
   const uid = "(select id from users where left(handle, 2) = 'x_')";
   await db.execute(sql.raw("delete from sessions where user_id in " + uid));
-  // 软删除并腾出 handle / email 唯一键；displayName 一起改，免得被按名字搜到。
-  // 新名字取 id 前 16 位：handle 是 varchar(32)，整段 uuid 拼上去会报 22001。
+  // 软删并腾出 handle/email 唯一键；新名字取 id 前 16 位，handle 是 varchar(32)。
   await db.execute(sql.raw(
     "update users set status = 'deleted', " +
     "handle = 'gone_' || substr(id::text, 1, 16), " +
@@ -146,13 +135,11 @@ describe("列出登录设备", () => {
     });
 
     const rows = await listSessions(clientA);
-    // 过期行留在库里是正常的（等着被清理），但列表不该显示 ——
-    // 显示出来，用户就会在一个已经失效的设备上点「退出」。
+    // 过期行留在库里正常，但列表不该显示，否则用户会去点已失效设备。
     assert.ok(!rows.some((row) => row.id === "x-expired-session"), "过期会话不该出现");
     assert.equal(rows.length, 2, "加上过期行之后仍应只有两条");
 
-    // 这行是测试自己造的残留：留着它，「退出其它所有设备」会把这条过期行也算进
-    // revokedSessions（删除只看 user_id 与「不是当前这条」，不看是否已过期）。
+    // 这行过期会话必须清掉，否则「退出其它设备」会把它算进 revokedSessions。
     await db.execute(sql.raw("delete from sessions where id = 'x-expired-session'"));
   });
 });

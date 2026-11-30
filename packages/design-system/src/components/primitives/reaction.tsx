@@ -2,18 +2,7 @@ import * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "../../lib/utils";
 
-/**
- * Reaction — a counted, toggleable response to a piece of content.
- *
- * Separate from Badge and from Button because a reaction is a stateful control:
- * it is pressed or not, it counts, and the count animates when it changes.
- * Modelling it as "Button with a number" forces every call site to re-invent
- * the pressed styling and the optimistic count.
- *
- * The count is intentionally presentational (`count` in, `onPressedChange`
- * out): whether a click is optimistic, rate-limited or requires a round trip
- * belongs to the caller.
- */
+/** 带计数的状态控件：pressed 与计数自持，点击是否乐观/限流由调用方决定 */
 
 /** Compact count: 1200 -> 1.2k, 12000 -> 12k, below 1000 stays exact. */
 function formatCount(value: number): string {
@@ -26,7 +15,7 @@ function formatCount(value: number): string {
 
 const reactionVariants = cva(
   [
-    "press-flat inline-flex select-none items-center justify-center gap-1 rounded-md font-medium",
+    "fds-reaction press-flat inline-flex select-none items-center justify-center gap-1 rounded-md font-medium",
     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
     "disabled:pointer-events-none disabled:opacity-45",
     "[&_svg]:pointer-events-none [&_svg]:shrink-0",
@@ -34,9 +23,7 @@ const reactionVariants = cva(
   {
     variants: {
       variant: {
-        // Resting state is a quiet chip; the pressed state borrows the primary
-        // tint rather than the primary fill, so a row of reactions never
-        // competes with the one primary button on the screen.
+        // 静息态是低调 chip，按下借 primary 浅色而非填充，避免与主按钮抢视线
         default:
           "border border-border bg-transparent text-muted-foreground hover:border-border-strong hover:text-foreground",
         filled:
@@ -121,9 +108,7 @@ export interface ReactionGroupProps
   gap?: "sm" | "md";
 }
 
-/**
- * ReactionGroup — lays reactions out in a wrapping row with a shared baseline.
- */
+/** 反应组：换行排布并共享基线 */
 export const ReactionGroup = React.forwardRef<HTMLDivElement, ReactionGroupProps>(
   ({ className, gap = "sm", ...props }, ref) => (
     <div

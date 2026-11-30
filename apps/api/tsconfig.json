@@ -15,7 +15,8 @@
     "noUnusedParameters": true,
     "types": ["node"],
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@tiez/shared": ["../../packages/shared/src/index.ts"]
     }
   },
   "include": ["src", "drizzle.config.ts"]

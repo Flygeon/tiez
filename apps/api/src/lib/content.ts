@@ -1,37 +1,73 @@
 import sanitizeHtml from "sanitize-html";
 import { convert } from "html-to-text";
+import MarkdownIt from "markdown-it";
+import { createHighlighter, type Highlighter } from "shiki";
 
-/**
- * 正文处理。
- *
- * 一条正文在库里有三份：
- *   body_md   —— 用户提交的原始 Markdown，编辑时回填
- *   body_html —— sanitize 之后的 HTML，前端只渲染这个
- *   body_text —— 纯文本，检索用（jieba 切词的输入）
- *
- * 三份都在服务端算一次。前端不做任何净化：前端净化意味着规则要在两处保持一致，
- * 而两处不一致时坏掉的是「看起来正常、实际被绕过」的那一侧。
- */
+/** 一条正文在库存三份：body_md 原文（Markdown）供编辑回填、body_html 渲染并净化后供展示、body_text 供检索 */
 
-/**
- * 允许的标签与属性。
- *
- * 白名单从「编辑器真的会产出什么」倒推：TipTap 的 StarterKit + Link + TextAlign
- * + Highlight 一共就这些。多一个标签就多一个被滥用的面，比如 iframe、form、
- * style 属性（它能带出 expression/url()），一个都不留。
- */
+const SHIKI_LANGS = [
+  "javascript", "typescript", "tsx", "jsx", "json", "bash", "shell", "sh",
+  "sql", "python", "go", "rust", "html", "css", "yaml", "markdown", "diff",
+  "dockerfile", "nginx", "xml",
+] as const;
+
+let highlighter: Highlighter | null = null;
+const highlighterReady = createHighlighter({
+  themes: ["github-light", "github-dark"],
+  langs: [...SHIKI_LANGS],
+})
+  .then((instance) => {
+    highlighter = instance;
+    return instance;
+  })
+  .catch(() => null);
+
+/** 供启动时预热，确保首条带代码块请求直接命中高亮。 */
+export async function initHighlighter(): Promise<void> {
+  await highlighterReady;
+}
+
+/** 白名单按 Markdown 渲染的实际产出倒推，多一个标签多一个滥用面 */
 const ALLOWED_TAGS = [
-  "p", "br", "strong", "em", "s", "u", "code", "pre",
+  "p", "br", "strong", "em", "s", "del", "u", "code", "pre",
   "blockquote", "ul", "ol", "li",
-  "h1", "h2", "h3", "h4",
+  "h1", "h2", "h3", "h4", "h5", "h6",
   "a", "hr", "mark", "span", "div",
-  /**
-   * img 只在 src 指向本站 /uploads/ 时保留（见下面的 exclusiveFilter）。
-   * 不收外链图片：那会把用户的阅读行为泄露给第三方图床，
-   * 而且图床一挂，正文里就留下一排裂图。
-   */
+  "table", "thead", "tbody", "tr", "th", "td",
+  /** img 只在 src 指向本站 /uploads/ 时保留，不收外链图与 data:，见下面的 exclusiveFilter */
   "img",
 ];
+
+/**
+ * 正文从 Markdown 渲染。三个开关都是有意为之：
+ * html:false —— 不解析正文里的原始 HTML，注入面从入口就关掉；
+ * linkify:true —— 贴裸链接是论坛常态；
+ * breaks:true —— 按一次回车就是换行，和大多数人直觉一致。
+ */
+const markdown = new MarkdownIt({
+  html: false,
+  linkify: true,
+  breaks: true,
+  highlight(str, lang) {
+    if (!highlighter || !lang) return "";
+    const normalized = lang.trim().toLowerCase();
+    if (!highlighter.getLoadedLanguages().includes(normalized)) return "";
+    try {
+      return highlighter.codeToHtml(str, {
+        lang: normalized,
+        themes: { light: "github-light", dark: "github-dark" },
+        defaultColor: false,
+      });
+    } catch {
+      return "";
+    }
+  },
+});
+
+/** Markdown → 净化后的 HTML + 纯文本。渲染与清洗必须成对调用，不要只走一半。 */
+export function renderMarkdown(source: string): SanitizeResult {
+  return sanitizeBody(markdown.render(source));
+}
 
 export interface SanitizeResult {
   html: string;
@@ -43,19 +79,24 @@ export function sanitizeBody(dirty: string): SanitizeResult {
     allowedTags: ALLOWED_TAGS,
     allowedAttributes: {
       a: ["href", "title", "target", "rel"],
-      // 代码块的语言标记由 shiki 写进 class（language-xxx），
-      // 只放行这一个类名前缀模式，其它 class 一律丢掉。
+      // 代码块的语言标记由 shiki 写进 class（language-xxx），只放行 shiki 产出的前缀
       code: ["class"],
       pre: ["class"],
-      span: ["class"],
+      span: ["class", "style"],
       div: ["class"],
       img: ["src", "alt", "width", "height"],
     },
     allowedClasses: {
       code: ["language-*", "shiki"],
-      pre: ["shiki", "language-*"],
+      pre: ["shiki", "shiki-themes", "github-light", "github-dark", "language-*"],
       span: ["shiki-*", "line"],
       div: ["shiki-*"],
+    },
+    allowedStyles: {
+      span: {
+        "--shiki-light": [/^#[0-9a-fA-F]{3,8}$/],
+        "--shiki-dark": [/^#[0-9a-fA-F]{3,8}$/],
+      },
     },
     // 只允许 http/https/mailto 与站内相对路径。javascript: 与 data: 直接丢。
     allowedSchemes: ["http", "https", "mailto"],
@@ -71,15 +112,9 @@ export function sanitizeBody(dirty: string): SanitizeResult {
         },
       }),
     },
-    // 不解析实体之外的任何东西；disallowedTagsMode 用 discard 而不是 escape，
-    // 否则 <script>alert(1)</script> 会变成可见文本，读者以为那是正文。
+    // 不用 escape 而用 discard，否则 <script>alert(1)</script> 会变成读者以为的正文
     disallowedTagsMode: "discard",
-    /**
-     * 只留本站上传的图片。
-     *
-     * src 必须以 /uploads/ 开头：外链会让读者的 IP 与阅读习惯漏给第三方，
-     * data: 则是把一张图塞进正文里（上限 6 万字，一张 base64 图就能撑满）。
-     */
+    /** 只留本站上传的图片：src 必须以 /uploads/ 开头，外链会泄露读者 IP，data: 会撑满正文上限 */
     // exclusiveFilter 返回 true 表示「丢掉这个元素」，不是「保留」。
     exclusiveFilter: (frame) =>
       frame.tag === "img" && !(frame.attribs.src ?? "").startsWith("/uploads/"),
@@ -99,11 +134,4 @@ export function htmlToPlainText(html: string): string {
       { selector: "img", format: "skip" },
     ],
   }).trim();
-}
-
-/** 从正文里截一段摘要，按字符数（不是字节）截，中文不会被切成半个字。 */
-export function excerptOf(text: string, maxChars = 180): string {
-  const flat = text.replace(/\s+/g, " ").trim();
-  if (flat.length <= maxChars) return flat;
-  return `${flat.slice(0, maxChars)}…`;
 }

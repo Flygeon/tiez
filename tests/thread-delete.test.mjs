@@ -7,13 +7,7 @@ import { boardModerators, boards, users } from "../apps/api/src/db/schema.ts";
 import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { createSession } from "../apps/api/src/lib/session.ts";
 
-/**
- * 主题软删除（P-07）。
- *
- * 要证明的不是「接口返回 204」，而是删除之后它真的从所有出口消失：
- * 详情、列表、搜索、feed，以及「还能不能往里回复」。
- * 另外两条边界：谁能删（作者 / 全站维护者 / 本板块版主），谁不能删。
- */
+/** 主题软删：删除后从详情/列表/搜索/feed 消失且不能回复，仅作者/维护者/版主可删。 */
 
 const PASSWORD = "test-password-12345";
 const PREFIX = "td_";

@@ -2,13 +2,7 @@ import { and, gte, isNotNull, lte, sql } from "drizzle-orm";
 import { db } from "../../db/client.ts";
 import { metricsDaily, posts, reports, threads, users } from "../../db/schema.ts";
 
-/**
- * 每日指标的计算与写入。
- *
- * 全部计算都用 SQL 的日期函数而不是在 JS 里遍历：
- * 一天的帖子量可能很大，拉回 Node 再算既慢又占内存；
- * 而且数据库的日期函数是唯一时钟，跨时区不会算错。
- */
+/** 每日指标计算与写入：全部用 SQL 日期函数，数据库是唯一时钟、跨时区不会算错 */
 
 export interface MetricsRow {
   day: string;
@@ -26,12 +20,7 @@ export interface MetricsRow {
 /** 未删除楼层的条件。重复出现在多处，抽出来避免写错。 */
 function visiblePost() { return sql`${posts.state} <> 'deleted'`; }
 
-/**
- * 算某一天的指标。
- *
- * day 传 YYYY-MM-DD。所有「当天」判断都按自然日切分，不是「最近 24 小时」——
- * 后者会让同一天的两次计算得到不同结果，破坏幂等。
- */
+/** 算某天指标：按自然日切分而非最近 24 小时，保证同一天重复计算幂等 */
 export async function computeDay(day: string): Promise<MetricsRow> {
   const start = sql`${day}::date`;
   const end = sql`(${day}::date + interval '1 day')`;
@@ -51,13 +40,7 @@ export async function computeDay(day: string): Promise<MetricsRow> {
     .from(users)
     .where(and(gte(users.createdAt, start), sql`${users.createdAt} < ${end}`));
 
-  /**
-   * 活跃用户 = 当天发过楼层的去重作者。
-   *
-   * 不含「只登录不发帖」的人：目前没有可靠的登录事件表，
-   * sessions.created_at 只在首次登录时写一次，用它算会把「挂着没动」
-   * 的人算成活跃。宁可低估 —— 虚高的活跃数会让「社区还行」彻底失去依据。
-   */
+  /** 活跃用户只算当天发过楼层的去重作者：没有可靠登录事件表，宁可低估 */
   const [activeRow] = await db
     .select({ count: sql<number>`count(distinct ${posts.authorId})::int` })
     .from(posts)
@@ -140,12 +123,7 @@ export async function computeDay(day: string): Promise<MetricsRow> {
   };
 }
 
-/**
- * 写入（幂等）。
- *
- * 用 onConflictDoUpdate 而不是 insert：「先删再插」会在删除与插入之间留下
- * 一个空窗口，那期间打开 /insights 的人会看到没有数据。
- */
+/** 写入用 onConflictDoUpdate 而非先删再插，避免空窗口里 /insights 读到无数据 */
 export async function upsertDay(row: MetricsRow): Promise<void> {
   const payload = {
     newThreads: row.newThreads,

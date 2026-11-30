@@ -2,19 +2,15 @@ import { and, asc, desc, eq, ilike, lt, or, sql, type SQL } from "drizzle-orm";
 import { db } from "../../db/client.ts";
 import { auditLogs, boards, tags, threadTags, threads, users } from "../../db/schema.ts";
 
-/**
- * 管理后台的数据层（admin 专属）。
- *
- * 与 moderation 分开：治理是「处理别人已经发出来的坏内容」，
- * 管理是「改站点结构与人的角色」。两者的权限、频率、可逆性都不同 ——
- * 混在一起会让「谁能禁言」和「谁能改板块」变成同一条判断。
- */
+/** 管理后台数据层（admin 专属），与治理分开：权限、频率、可逆性都不同。 */
 
 export interface AdminUserRow {
   id: string;
+  /** 会员编号，注册顺序，从 1 开始。 */
+  memberNo: number;
   handle: string;
   displayName: string;
-  email: string;
+  email: string | null;
   role: "member" | "veteran" | "moderator" | "admin";
   status: "active" | "suspended" | "deleted";
   trustLevel: number;
@@ -34,14 +30,7 @@ export async function listUsers(options: {
 }): Promise<{ rows: AdminUserRow[]; total: number }> {
   const conditions: SQL[] = [];
 
-  /**
-   * 默认排除已注销账号。
-   *
-   * 不排除的话，管理列表里会堆满 xxx_del_1731... 这样的历史记录，
-   * 而且它们还能被「禁言」「删除」—— 对已经注销的账号做这些动作毫无意义，
-   * 只会让人误操作（实测在界面里看到过这一屏全是 _del_ 账号）。
-   * 需要查已删除账号时显式传 status = "deleted"。
-   */
+  /** 默认排除已注销账号，否则列表堆满 xxx_del_ 记录还会被误操作；显式传 status="deleted" 才查。 */
   if (options.status) {
     conditions.push(eq(users.status, options.status));
   } else {
@@ -58,6 +47,7 @@ export async function listUsers(options: {
   const rows = await db
     .select({
       id: users.id,
+      memberNo: users.memberNo,
       handle: users.handle,
       displayName: users.displayName,
       email: users.email,
@@ -67,7 +57,6 @@ export async function listUsers(options: {
       createdAt: users.createdAt,
       lastSeenAt: users.lastSeenAt,
       // 子查询里必须写 fully-qualified 的 users."id"：裸 "id" 会被解析成 threads.id。
-      // 这条踩过一次，见 public/boards 的注释。
       threadCount: sql<number>`(select count(*)::int from threads where threads.author_id = users."id")`,
       postCount: sql<number>`(select count(*)::int from posts where posts.author_id = users."id")`,
     })
@@ -183,12 +172,7 @@ export async function countThreadsInBoard(boardId: string): Promise<number> {
   return rows[0]?.n ?? 0;
 }
 
-/**
- * 删板块。
- *
- * 调用方必须先确认板块是空的：threads.board_id 是 restrict，非空板块在这里
- * 会被数据库拒绝，抛出来的 23503 变成 500，用户看到的是「服务器出错了」。
- */
+/** 删板块前必须确认板块为空：threads.board_id 是 restrict，非空会抛 23503 变 500。 */
 export async function deleteBoardRow(id: string): Promise<void> {
   await db.delete(boards).where(eq(boards.id, id));
 }
@@ -202,12 +186,7 @@ export interface AdminTagRow {
   usageCount: number;
 }
 
-/**
- * 标签列表。
- *
- * 默认按使用次数倒序：一个标签的价值就是「有多少主题在用它」，
- * 按字母排会把 12 个人用过的和 0 个人用过的混在一起。
- */
+/** 标签列表按使用次数倒序，一个标签的价值就是有多少主题在用。 */
 export async function listTagsAdmin(query: string, limit = 200): Promise<AdminTagRow[]> {
   const base = db
     .select({
@@ -259,16 +238,7 @@ export async function countThreadsWithTag(tagId: string): Promise<number> {
   return rows[0]?.n ?? 0;
 }
 
-/**
- * 把 source 合并进 target。
- *
- * 不是「改关系表再删行」两步那么简单：同一个主题可能同时挂着两个标签，
- * thread_tags 的主键是 (thread_id, tag_id)，直接 update 会撞唯一键。
- * 所以先按 (thread, target) 插入并跳过重复，再删掉 source 的全部关系。
- *
- * 合并完 target 的 usage_count 直接按关系表重算，而不是 source + target 相加：
- * 两个标签同时挂在同一个主题上时，相加会把那一篇算两次。
- */
+/** 合并要先按 (thread, target) 插入并跳过重复再删 source，直接 update 会撞 thread_tags 唯一键。 */
 export async function mergeTagRows(sourceId: string, targetId: string): Promise<void> {
   await db.transaction(async (tx) => {
     const linked = await tx
@@ -294,11 +264,7 @@ export async function mergeTagRows(sourceId: string, targetId: string): Promise<
   });
 }
 
-/**
- * 审计日志概览：总条数、早于截止时间的条数、最早一条的时间。
- *
- * 清理前的「会删多少条」必须能先看到。看不见数字的删除按钮，没人敢按。
- */
+/** 审计概览：总条数、早于截止时间的条数、最早时间，清理前必须先看到会删多少条。 */
 export interface AuditOverviewRow {
   total: number;
   purgeable: number;
@@ -322,13 +288,7 @@ export async function auditOverview(cutoff: Date): Promise<AuditOverviewRow> {
   };
 }
 
-/**
- * 删除早于截止时间的审计日志，返回真正删掉的条数。
- *
- * `set local` 只在这个事务里生效：函数里那道闸门认的就是它。
- * 不用 `set`（不带 local）——那会把开关留在会话上，连接池复用时下一个人
- * 就拿到了「可以删审计日志」的会话，闸门等于没有。
- */
+/** 用 set local 让 tiez.audit_purge 只在事务内生效，不带 local 会留在连接池会话上。 */
 export async function pruneAuditLogs(cutoff: Date): Promise<number> {
   return await db.transaction(async (tx) => {
     await tx.execute(sql`set local tiez.audit_purge = 'on'`);

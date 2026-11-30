@@ -15,23 +15,17 @@ import {
   EmptyState,
   InfiniteScroll,
   ListCard,
-  Skeleton,
-  Tabs,
-  TabsList,
-  TabsTrigger,
+  Segmented,
+  SegmentedItem,
 } from "@flygeon/design-system";
-import { ArrowUpDown, Inbox } from "lucide-react";
+import { ArrowUpDown, Inbox, Rss } from "lucide-react";
+import { useLocation } from "preact-iso";
 import { flattenThreads, useBoard, useThreads } from "@/features/threads/queries";
 import type { ThreadFilter, ThreadSort } from "@/lib/types";
-import { TopicRow } from "./topic-row";
+import { TopicListSkeleton, TopicRow, TopicRowHeader } from "./topic-row";
+import { TopicFollowButton } from "./topic-follow-button";
 
-/**
- * 板块页：与首页同一份列表，但锁定在一个板块内，并且多一条面包屑。
- *
- * 抽出来而不是复用 HomeScreen 的理由：板块页没有 Banner、没有密度切换，
- * 顶部的上下文（面包屑 + 板块简介）是首页没有的。
- * 强行用 props 分支会让两个屏幕互相牵着走，改一边就动到另一边。
- */
+/** 板块页是锁在一个板块内的主题列表，顶部多面包屑与简介；不复用首页，避免两屏用 props 互相牵制 */
 
 const SORT_LABELS: Record<ThreadSort, string> = {
   recent: "最新回复",
@@ -51,17 +45,13 @@ export interface BoardScreenProps {
 }
 
 export function BoardScreen({ params, slug }: BoardScreenProps) {
+  const { route } = useLocation();
   const boardSlug = slug ?? params?.slug;
   const [sort, setSort] = useState<ThreadSort>("recent");
   const [filter, setFilter] = useState<ThreadFilter>("all");
 
   const boardQuery = useBoard(boardSlug);
-  /**
-   * 列表只在板块校验通过后才发：
-   * - slug 还没解析出来时，useThreads 会把 undefined 当成「全部板块」，先闪一下全站主题；
-   * - slug 不存在时，同时渲染「板块不存在」和「这个板块还没有主题」是两个矛盾的事实。
-   * 所以这里等 boardQuery 成功，而不是只管 slug 有没有值。
-   */
+  /** 列表只在板块校验通过后才发：slug 未解析会被当成全部板块先闪全站，slug 不存在则会同时显示两种矛盾状态 */
   const listQuery = useThreads({
     board: boardSlug,
     sort,
@@ -93,7 +83,21 @@ export function BoardScreen({ params, slug }: BoardScreenProps) {
         <span className="font-mono text-2xs tabular-nums text-subtle-foreground">
           {boardQuery.data ? `${boardQuery.data.threadCount} 个主题` : null}
         </span>
-        <div className="ml-auto">
+        <div className="ml-auto flex items-center gap-2">
+          {boardSlug ? <TopicFollowButton kind="boards" slug={boardSlug} /> : null}
+          {boardSlug ? (
+            <Button asChild variant="outline" size="sm">
+              {/* target 见首页同处注释：不带它会被 preact-iso 当成站内路由。 */}
+              <a
+                href={"/b/" + boardSlug + "/feed.atom"}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <Rss />
+                订阅
+              </a>
+            </Button>
+          ) : null}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="outline" size="sm">
@@ -118,19 +122,17 @@ export function BoardScreen({ params, slug }: BoardScreenProps) {
         </p>
       ) : null}
 
-      <Tabs
+      <Segmented
         value={filter}
         onValueChange={(value) => setFilter(value as ThreadFilter)}
         className="mt-4"
       >
-        <TabsList>
-          {FILTERS.map((item) => (
-            <TabsTrigger key={item.value} value={item.value}>
-              {item.label}
-            </TabsTrigger>
-          ))}
-        </TabsList>
-      </Tabs>
+        {FILTERS.map((item) => (
+          <SegmentedItem key={item.value} value={item.value}>
+            {item.label}
+          </SegmentedItem>
+        ))}
+      </Segmented>
 
       <div className="mt-4">
         {boardQuery.isError ? (
@@ -139,12 +141,7 @@ export function BoardScreen({ params, slug }: BoardScreenProps) {
           </Banner>
         ) : null}
 
-        {listQuery.isPending && boardSlug ? (
-          <div className="space-y-2">
-            <Skeleton className="h-20 w-full" />
-            <Skeleton className="h-20 w-full" />
-          </div>
-        ) : null}
+        {listQuery.isPending && boardSlug ? <TopicListSkeleton /> : null}
 
         {listQuery.isError ? (
           <Banner variant="destructive" title="没能加载主题列表">
@@ -157,7 +154,11 @@ export function BoardScreen({ params, slug }: BoardScreenProps) {
             icon={<Inbox />}
             title="这个板块还没有主题"
             action={
-              <Button variant="primary" size="sm">
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => route(boardSlug ? `/new?board=${boardSlug}` : "/new")}
+              >
                 发第一帖
               </Button>
             }
@@ -166,7 +167,8 @@ export function BoardScreen({ params, slug }: BoardScreenProps) {
 
         {threads.length > 0 ? (
           <>
-            <ListCard>
+            <TopicRowHeader />
+            <ListCard className="fds-stagger">
               {threads.map((thread) => (
                 <TopicRow key={thread.id} thread={thread} />
               ))}

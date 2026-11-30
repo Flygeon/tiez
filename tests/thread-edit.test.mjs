@@ -7,17 +7,7 @@ import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { SESSION_COOKIE } from "../apps/api/src/lib/session.ts";
 import { buildServer } from "../apps/api/src/server.ts";
 
-// 主题编辑接口（PATCH /api/threads/:id）的端到端测试。
-//
-// 这里覆盖的是「改标题 / 改标签」这条路径上的可见行为与副作用：
-//   - 标题落库、titleTokens 跟着重算（用 /api/search 验证）
-//   - 标签是整组替换而不是追加，usage_count 随之增减
-//   - tags: [] 清空标签
-//   - 校验边界（空 body / 过短标题 / 换行 / 超过站点上限的标签数）
-//   - 权限（非作者 403、未登录被 CSRF 栅栏挡下、维护者改别人的主题写审计）
-//
-// 账号全部用 drizzle 直接插入，handle 统一 e_ 前缀，after 里按前缀软删 + 改名，
-// 避免动到 seed 数据，也避免反复登录把 5 次/分钟的限流额度打满。
+// 主题编辑端到端：改标题重算 titleTokens、标签整组替换并增减计数、校验与权限边界。
 
 const PASSWORD = "test-password-12345";
 
@@ -112,16 +102,14 @@ async function cleanup() {
   await db.execute(sql.raw("delete from reports where reporter_id in " + owned));
   await db.execute(sql.raw("delete from posts where author_id in " + owned));
   await db.execute(sql.raw("delete from threads where author_id in " + owned));
-  // 标签靠关系表增减计数；关系行随主题级联删掉后，只删「确实没人再用」的测试标签，
-  // 免得把别的用例的计数基线搞脏。
+  // 标签靠关系表计数：只删没人再用的测试标签，避免污染别的用例基线。
   await db.execute(
     sql.raw(
       "delete from tags where slug in ('alpha', 'beta', 'gamma') " +
         "and not exists (select 1 from thread_tags tt where tt.tag_id = tags.id)",
     ),
   );
-  // 用户不能物理删除（posts.author_id 是 restrict，audit_logs 上还有触发器），
-  // 所以软删并改名。handle 是 varchar(32)，只能拼 uuid 前 16 位，拼满 36 位会报 22001。
+  // 用户不能物理删（posts.author_id restrict、audit_logs 触发器），软删改名时 handle 只拼 uuid 前 16 位，否则 22001。
   await db.execute(
     sql.raw(
       "update users set status = 'deleted', " +
@@ -329,12 +317,7 @@ describe("PATCH /api/threads/:id 改标签", () => {
     const res = await write("e_author", "PATCH", "/api/threads/" + threadId, {});
     assert.equal(res.statusCode, 422, res.body);
 
-    /**
-     * patchThreadSchema 的 refine 挂在对象上，issue 的 path 是空数组。
-     * 错误处理层原本只收 path[0] 为字符串的 issue，这条提示会被丢掉、退化成
-     * 兜底的「提交的内容不合法」；现在空 path 的 issue 也取 message，
-     * 所以用户看到的是具体原因。这条断言就是在锁这个行为。
-     */
+    /** 对象级 refine 的 path 为空数组，错误处理层取 message 才不会退化成兜底提示。 */
     const message = JSON.parse(res.body).error.message;
     assert.equal(message, "没有要修改的内容", "对象级 refine 的提示语又被错误处理层丢掉了");
   });

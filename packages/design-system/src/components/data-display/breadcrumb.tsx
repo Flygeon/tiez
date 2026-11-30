@@ -3,16 +3,7 @@ import { Slot } from "@radix-ui/react-slot";
 import { ChevronRight, Ellipsis } from "lucide-react";
 import { cn } from "../../lib/utils";
 
-/**
- * Breadcrumb — the trail from a navigation root down to the current record.
- *
- * Rendered as nav > ol > li so the nesting is stated in the markup rather than
- * implied by styling: screen readers announce "list of N items" and the final
- * crumb carries aria-current="page" instead of just looking different.
- *
- * Every part forwards a ref and accepts className, so a router link can be
- * swapped in through asChild on BreadcrumbLink.
- */
+/** 渲染为 nav > ol > li，末项带 aria-current="page"，路由链接经 asChild 换入 */
 
 export const Breadcrumb = React.forwardRef<
   HTMLElement,
@@ -117,10 +108,7 @@ export const BreadcrumbSeparator = React.forwardRef<
 ));
 BreadcrumbSeparator.displayName = "BreadcrumbSeparator";
 
-/**
- * Collapsed middle of a long trail. Presentational on purpose: which crumbs to
- * fold is a routing concern, so the caller decides and drops this in place.
- */
+/** 纯展示：折叠哪几层由调用方决定后放进来 */
 export const BreadcrumbEllipsis = React.forwardRef<
   HTMLSpanElement,
   React.ComponentPropsWithoutRef<"span">

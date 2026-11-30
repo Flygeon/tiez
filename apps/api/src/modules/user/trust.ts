@@ -1,26 +1,9 @@
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "../../db/client.ts";
-import { threadReads, trustRules, users } from "../../db/schema.ts";
-import { listTitles, pickTitle } from "./titles.ts";
+import { currencyAccounts, threadReads, trustRules, users } from "../../db/schema.ts";
+import { getSettings } from "../settings/service.ts";
 
-/**
- * 信任等级：按行为累积，不人工授予。
- *
- * 等级决定「能做什么」，角色决定「能管谁」。规则不再写死在代码里 ——
- * 门槛是后台可改的数据（trust_rules），这里是执行规则的引擎：
- *
- *   每个等级 = 若干「条件组」；
- *   组内条件全部满足 → 这构成立；
- *   任一组成立 → 这个等级达成。
- *
- * 之所以是「组」而不是一层扁平的 AND/OR：真实站点常见的是
- * 「要么老实写帖子，要么安静地读并偶尔回」这类并列路线，两组各管一条，
- * 比一条超长的布尔表达式好读，也好在后台按行编辑。
- *
- * 判定是纯函数（evaluateTrustRules），数据来源与写回是另一层。
- * 「谁能上传图片」这类判断散落在十几个地方时，改一次门槛就要满仓搜一遍，
- * 而且必然漏掉一处 —— 所以规则只有这一个入口。
- */
+/** 信任等级按行为累积、不人工授予，规则存在 trust_rules，判定只有 evaluateTrustRules 一个入口。 */
 export interface TrustStats {
   /** 可见楼层数（含首楼）。 */
   postCount: number;
@@ -76,22 +59,66 @@ export interface TrustRuleGroup {
   conditions: TrustCondition[];
 }
 
+export interface TrustLevelLimits {
+  /** 两次发主题间隔（分钟），0 表示不限 */
+  postIntervalMinutes: number;
+  /** 每天最多发主题数，0 表示不限 */
+  dailyThreadLimit: number;
+  /** 正文最多外部链接数，0 表示不限 */
+  maxExternalLinks: number;
+  /** 每帖最多上传图片张数，0 表示不限 */
+  maxImagesPerPost: number;
+  /** 每天最多点赞次数，0 表示不限 */
+  dailyLikeLimit: number;
+  /** 私信权限：reply_only=只能回复，all=不限 */
+  dmMode: "reply_only" | "all";
+  /** 是否允许参与抽奖 */
+  canJoinLottery: boolean;
+  /** 是否允许发起抽奖 */
+  canCreateLottery: boolean;
+  /** 最高可设定的阅读门槛等级 */
+  maxReadGateLevel: number;
+}
+
+export function parseLimits(raw: unknown, level = 0): TrustLevelLimits {
+  const obj = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const num = (k: string, fallback: number) =>
+    typeof obj[k] === "number" && Number.isFinite(obj[k]) ? Math.max(0, Math.floor(obj[k] as number)) : fallback;
+  return {
+    postIntervalMinutes: num("postIntervalMinutes", level === 0 ? 10 : level === 1 ? 1 : 0),
+    dailyThreadLimit: num("dailyThreadLimit", level === 0 ? 5 : level === 1 ? 20 : 0),
+    maxExternalLinks: num("maxExternalLinks", level === 0 ? 2 : 0),
+    maxImagesPerPost: num("maxImagesPerPost", level === 0 ? 3 : 0),
+    dailyLikeLimit: num("dailyLikeLimit", level === 0 ? 20 : level === 1 ? 50 : level === 2 ? 100 : 150),
+    dmMode: obj.dmMode === "reply_only" ? "reply_only" : level === 0 && obj.dmMode !== "all" ? "reply_only" : "all",
+    canJoinLottery: typeof obj.canJoinLottery === "boolean" ? obj.canJoinLottery : level >= 1,
+    canCreateLottery: typeof obj.canCreateLottery === "boolean" ? obj.canCreateLottery : level >= 1,
+    maxReadGateLevel: num("maxReadGateLevel", level),
+  };
+}
+
+export async function getTrustLevelLimits(level: number): Promise<TrustLevelLimits> {
+  const [row] = await db
+    .select({ limits: trustRules.limits })
+    .from(trustRules)
+    .where(eq(trustRules.level, level))
+    .limit(1);
+  return parseLimits(row?.limits, level);
+}
+
 export interface TrustRule {
   level: number;
   name: string;
+  description: string;
+  minPoints: number;
+  limits: TrustLevelLimits;
   /** 一组都不成立时不算达成。 */
   groups: TrustRuleGroup[];
 }
 
 export type TrustLevel = number;
 
-/**
- * 纯函数：某一组条件是否全部满足。
- *
- * trust_level 条件查的是「已经达成了几级」，用调用方传进来的 reached
- * 而不是 stats —— 等级是累积事实，不是可以从统计现算出来的东西
- * （门槛会变，掉级又不允许，所以只能看已经记在库里的进度）。
- */
+/** 纯函数：trust_level 条件查 reached 而非 stats，等级是累积事实不能现算。 */
 function groupMet(group: TrustRuleGroup, stats: TrustStats, reached: ReadonlySet<number>): boolean {
   if (group.conditions.length === 0) return false;
   return group.conditions.every((condition) => {
@@ -125,14 +152,7 @@ export interface TrustEvaluation {
   cycles: number[];
 }
 
-/**
- * 纯函数：从规则算出一个人的可达等级。
- *
- * 按等级从小到大求值：低等级的达成结果会立刻进入 reached，
- * 高等级的「已达成的信任等级」条件因此能引用它。
- * 引用了一个比自己更高的等级视为不成立（而不是报错）：
- * 后台允许先写规则再补前置档位，半成品配置不该让所有人卡死在 0 级。
- */
+/** 纯函数：按等级从小到大求值，引用更高等级的视为不成立而不是报错。 */
 export function evaluateTrustRules(
   rules: readonly TrustRule[],
   stats: TrustStats,
@@ -164,13 +184,7 @@ export function evaluateTrustRules(
   return { level, met, cycles: findCycles(sorted) };
 }
 
-/**
- * 找循环依赖：只把「已达成的等级」条件算作依赖边。
- *
- * 从小到大求值时，引用更高等级的那条边事实上不会成立（那时它还没被求值），
- * 所以循环不会让计算发散；但配置写错了必须让人看见，否则管理员会困惑
- * 「为什么我设了条件却永远达不成」。
- */
+/** 找循环依赖，只把「已达成的等级」条件算作依赖边，配置写错要让人看见。 */
 function findCycles(rules: readonly TrustRule[]): number[] {
   const edges = new Map<number, Set<number>>();
   for (const rule of rules) {
@@ -201,28 +215,12 @@ function findCycles(rules: readonly TrustRule[]): number[] {
   return cycles;
 }
 
-/**
- * 按当前统计重算某个人的信任等级，必要时写回。
- *
- * 只在「可能产生影响统计的动作」之后调用（发主题、发回复、被点赞、读完一个主题），
- * 不在每个请求上算：每条条件都是一次聚合查询，而等级是给别人看的身份，
- * 晚几秒生效没有任何后果。
- *
- * 到最高等级时顺手把 member 升成 veteran（spec 2.1：信任等级达到 3 或由维护者授予）。
- * 只升不降：手工授予过的 veteran 不会因为某个统计掉下来就被收回。
- */
+/** 只在影响统计的动作后重算信任等级，不降级；到最高级时顺手把 member 升成 veteran。 */
 export async function refreshTrustLevel(userId: string): Promise<TrustLevel | null> {
   const rows = await db
     .select({
-      postCount: sql<number>`(select count(*)::int from posts where posts.author_id = ${userId} and posts.state = 'visible')`,
-      threadCount: sql<number>`(select count(*)::int from threads where threads.author_id = ${userId} and threads.deleted_at is null and threads.status <> 'archived')`,
-      receivedLikes: sql<number>`(select count(*)::int from reactions inner join posts p on p.id = reactions.post_id where p.author_id = ${userId} and reactions.user_id <> ${userId})`,
-      accountAgeDays: sql<number>`floor(extract(epoch from (now() - users.created_at)) / 86400)::int`,
-      readThreadCount: sql<number>`(select count(*)::int from thread_reads tr where tr.user_id = ${userId})`,
-      readSeconds: sql<number>`(select coalesce(sum(tr.seconds), 0)::int from thread_reads tr where tr.user_id = ${userId})`,
       trustLevel: users.trustLevel,
       role: users.role,
-      titleId: users.titleId,
     })
     .from(users)
     .where(eq(users.id, userId))
@@ -231,78 +229,81 @@ export async function refreshTrustLevel(userId: string): Promise<TrustLevel | nu
   const row = rows[0];
   if (!row) return null;
 
-  const stats: TrustStats = {
-    postCount: Number(row.postCount),
-    threadCount: Number(row.threadCount),
-    receivedLikes: Number(row.receivedLikes),
-    accountAgeDays: Number(row.accountAgeDays),
-    readThreadCount: Number(row.readThreadCount),
-    readSeconds: Number(row.readSeconds),
-  };
-
   const rules = await loadTrustRules();
-  const { level, cycles } = evaluateTrustRules(rules, stats, row.trustLevel);
-  if (cycles.length > 0) {
-    // 规则本身写坏了：宁可什么都不做，也不要按半成品规则给人升级或降级。
-    return row.trustLevel;
+  const settings = await getSettings();
+  const [acc] = await db
+    .select({ totalEarned: currencyAccounts.totalEarned })
+    .from(currencyAccounts)
+    .where(
+      and(
+        eq(currencyAccounts.userId, userId),
+        eq(currencyAccounts.currencyCode, settings.currencyDefaultCode),
+      ),
+    )
+    .limit(1);
+  const totalPoints = acc?.totalEarned ?? 0;
+
+  let earnedLevel = row.trustLevel;
+  for (const rule of rules) {
+    if (totalPoints >= rule.minPoints && rule.level > earnedLevel) {
+      earnedLevel = rule.level;
+    }
   }
+  const level = Math.max(row.trustLevel, earnedLevel);
 
   const topLevel = rules.reduce((max, rule) => Math.max(max, rule.level), 0);
   const promote = level >= topLevel && topLevel > 0 && row.role === "member";
   const improved = level > row.trustLevel;
 
-  // 头衔和信任等级一起算：两者用的统计高度重叠，分开算等于把聚合各跑一遍。
-  // 用户手选的头衔若已经不够格，pickTitle 会回落到够得到的最高一档。
-  const chosen = pickTitle(await listTitles(), stats, row.titleId);
-  const nextTitleId = chosen ? chosen.id : null;
-  const titleChanged = nextTitleId !== row.titleId;
-
-  // 只升不降：统计是活的，取消一个赞、隐藏一条楼层都会让算出来的等级变小。
-  // 于是「发得好」可以被奖励，「今天没发」却不该被惩罚 —— 等级是身份，不是积分。
-  if (!improved && !promote && !titleChanged) return row.trustLevel;
+  // 只升不降：统计会因取消赞、隐藏楼层变小，但等级是身份，不该被惩罚。
+  if (!improved && !promote) return row.trustLevel;
 
   await db
     .update(users)
     .set({
       ...(improved ? { trustLevel: level } : {}),
       ...(promote ? { role: "veteran" } : {}),
-      ...(titleChanged ? { titleId: nextTitleId } : {}),
     })
     .where(eq(users.id, userId));
 
   return improved ? level : row.trustLevel;
 }
 
-/**
- * 记录「读过这个主题」。
- *
- * 由前端在离开主题页时上报停留秒数 —— 服务端拿不到「看了多久」，
- * 只能信任这个数字。所以要设上限：不设的话，一次上报 10 小时就能刷满读帖时长条件。
- * 上限就是 MAX_READ_SECONDS_PER_THREAD，只按「单次停留」封顶 ——
- * 这是刻意接受的不精确：要精确就得在服务端开一个「进入页面」的会话，
- * 而信任等级晚一天生效没有任何后果，不值得为它加一套会话状态。
- *
- * seconds 取「最长的一次停留」而不是累加：刷新页面会重新计一次，
- * 累加等于把「多刷几次」变成一条可刷的升级路径。
- */
+/** 阅读秒数由前端上报，按 MAX_READ_SECONDS_PER_THREAD 封顶，只取最长一次停留而不累加。 */
 export const MAX_READ_SECONDS_PER_THREAD = 3600;
 
 /** 少于这个秒数不计：扫一眼标题就返回不算读过。 */
 export const MIN_READ_SECONDS = 5;
 
-export async function recordThreadRead(userId: string, threadId: string, seconds: number): Promise<void> {
+export async function recordThreadRead(
+  userId: string,
+  threadId: string,
+  seconds: number,
+  floor = 0,
+): Promise<void> {
   if (!Number.isFinite(seconds)) return;
   const clamped = Math.min(Math.floor(seconds), MAX_READ_SECONDS_PER_THREAD);
-  if (clamped < MIN_READ_SECONDS) return;
+  // 阅读进度不受停留门槛限制：扫一眼最新楼层也该清掉「有新回复」
+  const lastFloor = Number.isFinite(floor) ? Math.max(0, Math.floor(floor)) : 0;
+  if (clamped < MIN_READ_SECONDS && lastFloor === 0) return;
+  const countedSeconds = clamped < MIN_READ_SECONDS ? 0 : clamped;
 
   await db
     .insert(threadReads)
-    .values({ userId, threadId, seconds: clamped, firstReadAt: new Date(), lastReadAt: new Date() })
+    .values({
+      userId,
+      threadId,
+      seconds: countedSeconds,
+      lastFloor,
+      firstReadAt: new Date(),
+      lastReadAt: new Date(),
+    })
     .onConflictDoUpdate({
       target: [threadReads.userId, threadReads.threadId],
       set: {
         // 只保留最长的一次停留：读得久的那次才说明真的读过。
-        seconds: sql`greatest(${threadReads.seconds}, ${clamped})`,
+        seconds: sql`greatest(${threadReads.seconds}, ${countedSeconds})`,
+        lastFloor: sql`greatest(${threadReads.lastFloor}, ${lastFloor})`,
         lastReadAt: new Date(),
       },
     });
@@ -372,13 +373,7 @@ function currentOf(type: TrustConditionType, stats: TrustStats, level: number): 
   }
 }
 
-/**
- * 某人距离下一档还差什么。
- *
- * 与 refreshTrustLevel 分开：那个会写库，这个只读并回答「我该做什么」。
- * 进度是给本人看的，所以读帖时长这类条件也要展示当前值 ——
- * 只显示「未达成」会让人不知道要去补哪一个。
- */
+/** 只读地算某人距离下一档还差什么，读帖时长这类条件也要展示当前值。 */
 export async function loadTrustProgress(userId: string): Promise<TrustProgress | null> {
   const rows = await db.select({ trustLevel: users.trustLevel }).from(users).where(eq(users.id, userId)).limit(1);
   const row = rows[0];
@@ -424,6 +419,9 @@ export async function loadTrustRules(): Promise<TrustRule[]> {
   return rows.map((row) => ({
     level: row.level,
     name: row.name,
+    description: row.description,
+    minPoints: row.minPoints,
+    limits: parseLimits(row.limits, row.level),
     groups: parseGroups(row.groups),
   }));
 }

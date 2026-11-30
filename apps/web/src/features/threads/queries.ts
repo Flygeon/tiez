@@ -1,23 +1,22 @@
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/preact-query";
-import { apiGet, apiSend } from "@/lib/api";
+import { useInfiniteQuery, useQuery } from "@tanstack/preact-query";
+import { apiGet } from "@/lib/api";
 import type {
   Board,
   BoardsResponse,
+  PopularTag,
+  PopularTagsResponse,
+  TagInfo,
+  TagInfoResponse,
   ThreadDetailResponse,
   ThreadFilter,
   ThreadListItem,
-  ThreadPatchResponse,
+  ThreadPickResponse,
+  ThreadPostsResponse,
   ThreadsResponse,
   ThreadSort,
 } from "@/lib/types";
 
-/**
- * 数据获取集中在这里，屏幕组件不直接碰 fetch。
- *
- * queryKey 的每一段都必须是「影响结果的东西」：排序、筛选、板块、页大小。
- * 漏掉一段的后果是切了排序以后界面还是旧数据 —— 缓存命中了错误的键，
- * 而且看起来像是接口没生效。
- */
+/** 屏幕组件不直接碰 fetch；queryKey 每段都必须是影响结果的项，漏一段会命中错键 */
 
 export function useBoards() {
   return useQuery<Board[]>({
@@ -33,14 +32,12 @@ export function useBoards() {
 
 export interface ThreadListParams {
   board?: string;
+  /** 标签 slug。给了就只列挂了该标签的主题。 */
+  tag?: string;
   sort: ThreadSort;
   filter: ThreadFilter;
   limit?: number;
-  /**
-   * 关掉请求。板块页用它来等 slab 校验通过 ——
-   * 板块不存在时不该再发一次列表请求，否则会同时渲染
-   * 「板块不存在」和「这个板块还没有主题」，看起来像两个矛盾的事实。
-   */
+  /** 关掉请求：板块页等 slab 校验通过再发列表，避免同时渲染两个矛盾结论 */
   enabled?: boolean;
 }
 
@@ -48,16 +45,23 @@ export function useThreads(params: ThreadListParams) {
   const limit = params.limit ?? 20;
 
   return useInfiniteQuery({
-    queryKey: ["threads", params.board ?? "all", params.sort, params.filter, limit],
+    // tag 必须进缓存键，少这一段切换标签后标签页会显示上一个标签的内容
+    queryKey: [
+      "threads",
+      params.board ?? "all",
+      params.tag ?? "all",
+      params.sort,
+      params.filter,
+      limit,
+    ],
     enabled: params.enabled ?? true,
-    // pageParam 是上一页返回的 nextCursor；第一页是 undefined。
-    // 这里不能写 null 当空值 —— 序列化后一个是有 key、一个是 key 为 null，
-    // 缓存键会对不上，回退时命中不到第一页。
+    // pageParam 是上一页的 nextCursor；不能用 null，否则缓存键对不上、回退命不中第一页
     queryFn: async ({ pageParam }: { pageParam: string | undefined }) => {
       const search = new URLSearchParams();
       search.set("sort", params.sort);
       search.set("limit", String(limit));
       if (params.board) search.set("board", params.board);
+      if (params.tag) search.set("tag", params.tag);
       if (params.filter !== "all") search.set("filter", params.filter);
       if (pageParam) search.set("cursor", pageParam);
 
@@ -78,50 +82,59 @@ export function flattenThreads(
   return { threads, hasMore: pages[pages.length - 1]?.nextCursor !== null };
 }
 
+/**
+ * 主题详情缓存的匹配条件。详情按路由参数缓存（/t/:number 下是楼号），而楼层卡、回复框、
+ * 实时推送手里拿的是主题 UUID：只按 ["thread", uuid] 失效永远对不上，点赞、回帖后页面不刷新。
+ * 所以按缓存里的 thread.id 比对，同时兼容直接用 UUID 打开的旧链接。
+ */
+export function threadDetailFilter(threadId: string) {
+  return {
+    queryKey: ["thread"],
+    predicate: (query: { queryKey: readonly unknown[]; state: { data: unknown } }) =>
+      query.queryKey[1] === threadId ||
+      (query.state.data as ThreadDetailResponse | undefined)?.thread?.id === threadId,
+  };
+}
+
 export function useThreadDetail(id: string | undefined) {
   return useQuery<ThreadDetailResponse>({
     queryKey: ["thread", id ?? ""],
     queryFn: () => apiGet<ThreadDetailResponse>(`/api/threads/${id}`),
-    // id 缺失时不发请求。写成 enabled 而不是在组件里 if 判断，
-    // 是为了让 hooks 的调用顺序在所有渲染路径上一致。
+    // id 缺失时不发请求；写成 enabled 而非组件内 if，才能保持 hooks 调用顺序一致
     enabled: Boolean(id),
   });
 }
 
-/**
- * 改标题 / 标签。
- *
- * 成功后失效主题详情与主题列表：标题变了，列表里那一条也得跟着变，
- * 而列表的缓存键按排序与筛选分了好几份，只能按前缀整体失效。
- */
-export function usePatchThread(threadId: string) {
-  const queryClient = useQueryClient();
-  return useMutation<
-    ThreadPatchResponse,
-    unknown,
-    { title?: string; tags?: string[] }
-  >({
-    mutationFn: (input) => apiSend("PATCH", `/api/threads/${threadId}`, input),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["thread", threadId] });
-      void queryClient.invalidateQueries({ queryKey: ["threads"] });
-      void queryClient.invalidateQueries({ queryKey: ["search"] });
-    },
+/** 热门：近 48 小时回复最多的主题，键以 threads 开头，读帖后随列表一起失效 */
+export function useHotThreads(enabled = true) {
+  return useQuery<ThreadPickResponse>({
+    queryKey: ["threads", "hot"],
+    queryFn: () => apiGet<ThreadPickResponse>("/api/threads/hot"),
+    enabled,
+    staleTime: 60_000,
   });
 }
 
-export function useDeleteThread(threadId: string) {
-  const queryClient = useQueryClient();
-  return useMutation<void, unknown, void>({
-    mutationFn: () => apiSend("DELETE", `/api/threads/${threadId}`),
-    onSuccess: () => {
-      // 删掉的主题不该留在任何列表里：列表、检索、feed 都失效。
-      void queryClient.invalidateQueries({ queryKey: ["threads"] });
-      void queryClient.invalidateQueries({ queryKey: ["search"] });
-      void queryClient.invalidateQueries({ queryKey: ["board"] });
-      void queryClient.invalidateQueries({ queryKey: ["feed"] });
-    },
+export function useRelatedThreads(threadId: string | undefined) {
+  return useQuery<ThreadPickResponse>({
+    queryKey: ["related", threadId ?? ""],
+    queryFn: () => apiGet<ThreadPickResponse>(`/api/threads/${threadId}/related`),
+    enabled: Boolean(threadId),
+    staleTime: 5 * 60_000,
   });
+}
+
+export function fetchThreadPosts(
+  id: string,
+  options: { afterFloor?: number; limit?: number; authorOnly?: boolean; sort?: "asc" | "desc" } = {},
+) {
+  const search = new URLSearchParams();
+  if (options.afterFloor !== undefined) search.set("afterFloor", String(options.afterFloor));
+  if (options.limit !== undefined) search.set("limit", String(options.limit));
+  if (options.authorOnly) search.set("authorOnly", "true");
+  if (options.sort) search.set("sort", options.sort);
+  const qs = search.toString();
+  return apiGet<ThreadPostsResponse>(`/api/threads/${id}/posts${qs ? `?${qs}` : ""}`);
 }
 
 export function useBoard(slug: string | undefined) {
@@ -129,5 +142,39 @@ export function useBoard(slug: string | undefined) {
     queryKey: ["board", slug ?? ""],
     queryFn: () => apiGet<Board>(`/api/boards/${slug}`),
     enabled: Boolean(slug),
+  });
+}
+
+/**
+ * 输入框里的标签候选：按输入内容检索站点上已存在的标签。
+ * 空串不发请求 —— 候选只在用户开始打字后才有意义，不该一进发帖页就拉一遍热门标签。
+ */
+export function useTagSuggestions(keyword: string) {
+  const term = keyword.trim();
+  return useQuery<PopularTag[]>({
+    queryKey: ["tag-suggestions", term],
+    queryFn: async () => {
+      const data = await apiGet<PopularTagsResponse>(
+        `/api/public/tags?q=${encodeURIComponent(term)}&limit=8`,
+      );
+      return data.tags;
+    },
+    enabled: term.length > 0,
+    staleTime: 30_000,
+  });
+}
+
+/** 标签名与列表分开取：名字不变，不该每切一次排序就重问一遍 */
+export function useTagInfo(slug: string | undefined) {
+  return useQuery<TagInfo>({
+    queryKey: ["tag", slug ?? ""],
+    queryFn: async () => {
+      const data = await apiGet<TagInfoResponse>(
+        `/api/public/tags/${encodeURIComponent(slug ?? "")}`,
+      );
+      return data.tag;
+    },
+    enabled: Boolean(slug),
+    staleTime: 60_000,
   });
 }

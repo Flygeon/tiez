@@ -7,20 +7,7 @@ import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { createSession } from "../apps/api/src/lib/session.ts";
 import { buildServer } from "../apps/api/src/server.ts";
 
-/**
- * 权限矩阵的集成测试。
- *
- * **为什么要它**：权限判定错了不会报错，只会安静地放行 ——
- * 「moderator 不该能进 admin」这类边界，被重构破坏时没有任何征兆，
- * 直到有人真的拿到了不该有的权限。
- *
- * **为什么不复用种子数据**：种子里的账号密码是占位串、无法登录，
- * 而且换一个数据库就没有了。这里自建四个角色的账号，跑完清掉，
- * 让测试不依赖任何预置数据。
- *
- * 用 node:test + app.inject：进程内调用，不占端口、不起 HTTP 服务，
- * 但走的是完整的路由栈（含 CSRF 钩子、鉴权、错误处理）。
- */
+/** 权限矩阵：判定错会静默放行；自建四角色账号，走完整路由栈。 */
 
 const PASSWORD = "test-password-12345";
 
@@ -37,15 +24,7 @@ const jars = new Map();
 /** 每个账号的 CSRF 令牌。 */
 const csrfTokens = new Map();
 
-/**
- * 取某账号要带上的 cookie。
- *
- * **必须同时带上 _csrf**：插件的 secret 存在这个 cookie 里，
- * 令牌是用它签的。只传 tiez_session 的话服务端找不到 secret，
- * 会抛 "Missing csrf secret" → 403。
- * 真实浏览器同源请求会自动带上两个 cookie，所以这是测试要还原的行为，
- * 而不是产品的问题。
- */
+/** 必须同时带 _csrf cookie：令牌用它签的，只带会话会 403。 */
 function cookiesOf(handle) {
   const jar = jars.get(handle);
   assert.ok(jar, `没有 ${handle} 的会话`);
@@ -73,23 +52,7 @@ async function read(handle, url) {
   });
 }
 
-/**
- * 清理测试账号。
- *
- * 顺序与手段都是有依据的，三条都是实测踩出来的：
- *
- * 1. **不能直接删用户**。posts.author_id 是 restrict（不是 cascade），
- *    先删用户会报 "violates foreign key constraint posts_author_id_users_id_fk"。
- *    所以先清内容。
- *
- * 2. **审计记录删不掉，也不该删**。audit_logs 有触发器禁止 UPDATE/DELETE，
- *    而 actor_id 的外键现在是 restrict —— 有审计记录的账号根本不可能物理删除。
- *    这不是缺陷：审计的意义就是「谁做过什么」不能被抹掉。
- *    清理账号的正解是软删除（status = deleted），把 handle 让出来给下次运行。
- *
- * 3. 所以这里做的是「标记为已删除 + 改掉 handle」，而不是物理删除。
- *    下次 before 钩子看到 handle 已被占用时，会先把这个软删除的账号挪开。
- */
+/** 清理：不能物理删用户（posts.author_id restrict、审计外键），改为软删并让出 handle。 */
 async function cleanupAccounts() {
   const uid = "(select id from users where handle like 't\\_%')";
   await db.execute(sql.raw("delete from posts where author_id in " + uid));
@@ -98,17 +61,7 @@ async function cleanupAccounts() {
   await db.execute(sql.raw("delete from subscriptions where user_id in " + uid));
   await db.execute(sql.raw("delete from notifications where user_id in " + uid));
   await db.execute(sql.raw("delete from entries where created_by in " + uid));
-  /**
-   * 软删除并腾出唯一键。
-   *
-   * 物理删除被审计外键挡住（这是设计，不是 bug）。
-   * handle 与 email 上都有唯一索引，**两个都要改**：只改 handle 的话，
-   * 下次插入会撞 users_email_lower_idx（实测踩过，脏数据留在库里）。
-   *
-   * 条件用 "handle not like '%_del_%'" 而不是 "status <> 'deleted'"：
-   * 后者会让「已软删但唯一键还没腾开」的半成品永远卡住，
-   * 而前者只处理还没处理过的行，重复执行不会把后缀越拼越长（实测踩过）。
-   */
+  /** 软删并腾出唯一键：handle 与 email 都要改，条件用 handle not like '%_del_%' 保证可重复执行。 */
   await db.execute(sql.raw(
     "update users set status = 'deleted', " +
     "handle = handle || '_del_' || extract(epoch from now())::bigint, " +
@@ -415,13 +368,7 @@ describe("封禁与删除账号", () => {
   });
 });
 
-/**
- * 建一个一次性账号并给它一个会话，返回 id / handle。
- *
- * **用 createSession 而不是走登录接口**：登录有 5 次/分钟的限流，
- * 而这一组用例要建六七个账号 —— 走登录必然撞 429。
- * 这里要测的是权限，不是登录，所以直接造会话更贴题，也更稳。
- */
+/** 一次性账号用 createSession 直接造会话，避开登录 5 次/分钟限流。 */
 async function createTempUser(handle) {
   const passwordHash = await hashPassword(PASSWORD);
   const rows = await db

@@ -25,13 +25,7 @@ import {
   useUnblockUser,
 } from "@/features/search/queries";
 
-/**
- * 私信。
- *
- * 左边是会话列表，右边是对话，路径 /messages/:handle。
- * 会话由「最后一条消息」推出来，没有单独的会话表 —— 打开一个从没说过话的人
- * 也照样能进来（服务端会回空列表 + 对方资料），所以从成员主页直接发第一条是通的。
- */
+/** 会话由最后一条消息推出来，没有会话表；没说过话的人也能进来，服务端回空列表加对方资料 */
 
 export interface MessagesScreenProps {
   params?: { handle?: string };
@@ -98,7 +92,7 @@ export function MessagesScreen({ params }: MessagesScreenProps) {
                     key={item.peer.handle}
                     href={"/messages/" + item.peer.handle}
                     className={
-                      "block border-b border-border px-4 py-3 last:border-b-0 hover:bg-card-hover" +
+                      "block border-b border-border px-4 py-3 transition-colors last:border-b-0 hover:bg-card-hover" +
                       (item.peer.handle === handle ? " bg-surface-muted" : "")
                     }
                   >

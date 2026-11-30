@@ -2,12 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { computeHealth } from "../apps/api/src/modules/metrics/health.ts";
 
-/**
- * 健康分是纯函数，必须能被穷举测试（spec 13.3 的硬要求）。
- *
- * 重点覆盖三类：满分、零分、缺数据。
- * 缺数据那组最关键 —— 新站第一天什么数据都没有，不该被打成低分。
- */
+/** 健康分是纯函数，覆盖满分、零分、缺数据；缺数据不该被打成低分。 */
 
 test("完整健康的社区得满分", () => {
   const result = computeHealth({

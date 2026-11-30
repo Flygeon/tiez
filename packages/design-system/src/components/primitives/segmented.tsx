@@ -75,18 +75,54 @@ export const Segmented = React.forwardRef<HTMLDivElement, SegmentedProps>(
       if (nextValue !== undefined) onValueChange(nextValue);
     };
 
+    // 选中底块是一块独立的滑块，按选中项的 offsetLeft/宽度走 transform；transition 天然可在中途改向
+    const rootRef = React.useRef<HTMLDivElement | null>(null);
+    const setRefs = (node: HTMLDivElement | null) => {
+      rootRef.current = node;
+      if (typeof ref === "function") ref(node);
+      else if (ref) ref.current = node;
+    };
+    const [thumb, setThumb] = React.useState<{ x: number; w: number } | null>(
+      null,
+    );
+    React.useLayoutEffect(() => {
+      const root = rootRef.current;
+      if (!root) return;
+      const measure = () => {
+        const item = root.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]');
+        setThumb(item ? { x: item.offsetLeft, w: item.offsetWidth } : null);
+      };
+      measure();
+      const observer = new ResizeObserver(measure);
+      observer.observe(root);
+      return () => observer.disconnect();
+    }, [value, children]);
+    const placed = React.useRef(false);
+    const animate = placed.current;
+    if (thumb) placed.current = true;
+
     return (
       <div
-        ref={ref}
+        ref={setRefs}
         role="radiogroup"
         aria-disabled={disabled || undefined}
         className={cn(
-          "inline-flex items-center gap-0.5 rounded-md border border-border bg-surface-muted p-0.5",
+          "relative inline-flex items-center gap-0.5 rounded-md border border-border bg-surface-muted p-0.5",
           className,
         )}
         onKeyDown={handleKeyDown}
         {...props}
       >
+        {thumb && (
+          <span
+            aria-hidden
+            className={cn(
+              "fds-segmented-thumb pointer-events-none absolute left-0 top-0.5 bottom-0.5 rounded-sm bg-surface-raised shadow-2xs",
+              !animate && "fds-segmented-thumb-still",
+            )}
+            style={{ width: thumb.w, transform: `translateX(${thumb.x}px)` }}
+          />
+        )}
         <SegmentedContext.Provider value={{ value, onValueChange, disabled }}>
           {children}
         </SegmentedContext.Provider>
@@ -125,8 +161,7 @@ export const SegmentedItem = React.forwardRef<
       type="button"
       role="radio"
       aria-checked={selected}
-      // Roving tabindex: a radiogroup is one tab stop, and the arrow keys move
-      // within it. Without this every item would be tabbable.
+      // 漫游 tabindex：radiogroup 只占一个 tab 位，方向键在其内移动
       tabIndex={isDisabled ? -1 : selected ? 0 : -1}
       data-state={selected ? "on" : "off"}
       data-value={value}
@@ -136,7 +171,7 @@ export const SegmentedItem = React.forwardRef<
         "press-flat inline-flex h-7 items-center justify-center gap-1.5 rounded-sm px-3 text-xs font-medium text-muted-foreground",
         "hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
         "disabled:pointer-events-none disabled:opacity-50",
-        "data-[state=on]:bg-surface-raised data-[state=on]:text-foreground data-[state=on]:shadow-2xs",
+        "relative data-[state=on]:text-foreground",
         className,
       )}
       {...props}

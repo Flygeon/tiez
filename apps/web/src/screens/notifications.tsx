@@ -8,10 +8,9 @@ import {
   InfiniteScroll,
   ListCard,
   RelativeTime,
+  Segmented,
+  SegmentedItem,
   Skeleton,
-  Tabs,
-  TabsList,
-  TabsTrigger,
 } from "@flygeon/design-system";
 import { useLocation } from "preact-iso";
 import { ApiError } from "@/lib/api";
@@ -23,14 +22,9 @@ import {
   useNotifications,
 } from "@/features/search/queries";
 import type { NotificationItem, NotifyKind } from "@/lib/types";
+import { ProfileLink } from "./profile-link";
 
-/**
- * 通知收件箱。
- *
- * 通知不存文案（见服务端 comment），所以这里负责把「kind + actor + thread + floor」
- * 拼成人话。拼在前端的另一个好处：同一件事可以按视角变措辞，
- * 而收件人视角就是这一屏唯一的视角。
- */
+/** 通知不存文案，前端按 kind + actor + thread + floor 拼人话，同一件事可随视角变措辞 */
 
 const KIND_LABEL: Record<NotifyKind, string> = {
   reply: "回复了你",
@@ -38,6 +32,9 @@ const KIND_LABEL: Record<NotifyKind, string> = {
   thread_post: "回复的主题有新动态",
   badge: "获得了新徽章",
   moderation: "收到一条治理通知",
+  reward: "打赏了你",
+  follow: "关注了你",
+  watched: "发布了新主题",
 };
 
 /** 只有 reply / mention 会带具体楼层；thread_post 是「整条主题」级别的事件。 */
@@ -53,29 +50,41 @@ function NotificationRow({
   item: NotificationItem;
   onRead: (id: string) => void;
 }) {
+  // 关注没有主题可去，落到关注者的主页
   const href = item.thread
     ? item.post
-      ? `/t/${item.thread.id}#floor-${item.post.floor}`
-      : `/t/${item.thread.id}`
-    : "/notifications";
+      ? `/t/${item.thread.number}#floor-${item.post.floor}`
+      : `/t/${item.thread.number}`
+    : item.kind === "follow" && item.actor
+      ? `/u/${item.actor.handle}`
+      : "/notifications";
 
   return (
     <div
       className={
-        // 未读用左侧的强调条标出来，而不是整行加背景：
-        // 整行变色会让「已读」看起来像禁用状态。
+        // 未读用左侧强调条，不整行加背景：整行变色会让已读看起来像禁用
         item.isRead
           ? "flex items-start gap-3 px-4 py-3"
           : "flex items-start gap-3 border-l-2 border-primary bg-primary-subtle px-4 py-3"
       }
     >
-      <Avatar
-        name={item.actor?.displayName ?? "系统"}
-        src={item.actor?.avatarUrl ?? undefined}
-        size="sm"
-        tone={item.isRead ? "neutral" : "primary"}
-        className="mt-0.5 shrink-0"
-      />
+      {item.actor ? (
+        <ProfileLink
+          handle={item.actor.handle}
+          label={item.actor.displayName}
+          className="mt-0.5 shrink-0"
+        >
+          <Avatar
+            name={item.actor.displayName}
+            src={item.actor.avatarUrl ?? undefined}
+            size="sm"
+            tone={item.isRead ? "neutral" : "primary"}
+          />
+        </ProfileLink>
+      ) : (
+        // 系统通知没有触发者，头像不可点
+        <Avatar name="系统" size="sm" tone={item.isRead ? "neutral" : "primary"} className="mt-0.5 shrink-0" />
+      )}
 
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -176,16 +185,14 @@ export function NotificationsScreen() {
         </Button>
       </div>
 
-      <Tabs
+      <Segmented
         value={filter}
         onValueChange={(value) => setFilter(value as "all" | "unread")}
         className="mt-4"
       >
-        <TabsList>
-          <TabsTrigger value="all">全部</TabsTrigger>
-          <TabsTrigger value="unread">未读</TabsTrigger>
-        </TabsList>
-      </Tabs>
+        <SegmentedItem value="all">全部</SegmentedItem>
+        <SegmentedItem value="unread">未读</SegmentedItem>
+      </Segmented>
 
       <div className="mt-4">
         {query.isPending ? (

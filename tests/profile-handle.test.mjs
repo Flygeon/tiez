@@ -6,21 +6,7 @@ import { users } from "../apps/api/src/db/schema.ts";
 import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { buildServer } from "../apps/api/src/server.ts";
 
-/**
- * 用户名修改开关（user.handleChangeEnabled，默认关）。
- *
- * **为什么要它**：用户名不只是登录名 —— 它出现在每个楼层、每处引用、
- * 以及别人写下的 @ 里。允许随便改，历史讨论里的「你」就全部变成指向陌生人的死链。
- * 所以这是一道由管理员把守的门，而门最怕两件事：
- *   1. 关着的时候其实能从别的路径绕过去（所以每条写路径都要打一遍）；
- *   2. 打开之后把「唯一」也一起打开了（所以占用与大小写两种撞车都要打）。
- *
- * **为什么要顺着开关改两遍**：只测「打开后能改」会漏掉「关掉后改不回去」。
- * 关掉之后必须立刻回到 403，否则开关只是一次性的。
- *
- * **为什么清理要按 id 而不是按 handle 前缀**：本文件会把账号改名，
- * 改完的名字不再带 h_ 前缀 —— 按前缀清就会留下一个占着唯一键的孤儿账号。
- */
+/** 用户名修改开关：默认关，打开后要防各写路径绕过与大小写/占用撞车，关掉立刻回 403。 */
 
 const PASSWORD = "test-password-12345";
 
@@ -87,13 +73,7 @@ async function publicConfig() {
   return JSON.parse(res.body);
 }
 
-/**
- * 清场。
- *
- * 账号可能已经被改名，所以先按 id 精确清理，再按 h_ 前缀兜一层
- * （覆盖改名失败、或注册流程里多出来的那种情况）。
- * 最后把开关按回默认的 false —— 它是全站设置，漏回去会让别的测试文件的预期失真。
- */
+/** 清场：按 id 精确清理再按 h_ 兜底，最后把开关按回默认 false 以免影响别的文件。 */
 async function cleanup() {
   const ids = accounts.filter((account) => account.id).map((account) => "'" + account.id + "'");
   const byId = ids.length > 0 ? " or id in (" + ids.join(", ") + ")" : "";

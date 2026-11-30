@@ -21,13 +21,7 @@ interface OAuthAccountsResponse {
 
 const ACCOUNTS_KEY = ["oauth", "accounts"] as const;
 
-/**
- * 已绑定的第三方账号。
- *
- * 「绑定」是给当前账号再加一把钥匙，所以按钮直接跳授权页、回来后落在设置页；
- * 「解绑」必须问服务端会不会把人锁在门外 —— 只用一个密码的账号，把最后一
- * 个第三方绑定删掉就再也进不来了，那一步的拒绝理由只能由服务端给。
- */
+/** 解绑必须先问服务端会不会把人锁在门外：只用一个密码的账号删掉最后一个绑定就进不来 */
 export function OAuthSettingsCard() {
   const { data: config } = usePublicConfig();
   const queryClient = useQueryClient();

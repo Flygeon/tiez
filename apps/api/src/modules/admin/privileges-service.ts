@@ -15,14 +15,7 @@ import {
   type GrantableUser,
 } from "./privileges-repo.ts";
 
-/**
- * 后台权限授予的业务逻辑。
- *
- * 「谁能授」和「授什么」是两件事：前者是 admin:privileges，后者是 ADMIN_PRIVILEGES。
- * 一个被授了 admin:privileges 的维护者可以继续授别人 —— 这是有意的，
- * 否则每次加人都要找管理员；代价是他也能把权限授回给自己人，所以这个权限
- * 本身应该只给真正信任的人。
- */
+/** 授权业务逻辑：「谁能授」是 admin:privileges，「授什么」是 ADMIN_PRIVILEGES。 */
 
 export interface PrivilegeUserItem extends GrantableUser {
   grants: string[];
@@ -65,8 +58,7 @@ export async function setPrivileges(
   if (!target) throw notFound("用户不存在");
   if (target.status === "deleted") throw validationFailed("已注销的账号不能授权");
 
-  // 去重并逐个核对：库里只该出现 ADMIN_PRIVILEGES 里的键，
-  // 否则权限表会积累一批永远匹配不上的历史键。
+  // 去重并逐个核对：库里只该出现 ADMIN_PRIVILEGES 里的键。
   const unique = [...new Set(grants)];
   for (const grant of unique) {
     if (!ADMIN_PRIVILEGE_KEYS.has(grant)) {

@@ -2,15 +2,7 @@ import { useEffect, useRef } from "react";
 import { Avatar, Badge, Card, CardContent, CardHeader, CardTitle, RelativeTime, Skeleton } from "@flygeon/design-system";
 import { useThreadDetail } from "@/features/threads/queries";
 
-/**
- * 嵌入视图：一个主题的只读紧凑卡片，专给 iframe 用。
- *
- * 和其它屏幕的区别：
- *   1. **不套外壳**（/embed 在 app.tsx 的 BARE_PATHS 里）—— 嵌入方要的是一张卡片，不是侧栏。
- *   2. **只读**：没有回复框、点赞、编辑。点标题在新标签打开完整页。
- *   3. **高度自适应**：把自己测出的高度 postMessage 给父页面。
- *      iframe 没法自己改父页面的高度，这是唯一可行的方法。
- */
+/** 嵌入视图是不套外壳的只读卡片：点标题在新标签打开完整页，高度靠 postMessage 报给父页面 */
 
 /** 高度消息的协议名。父页面据此过滤掉无关的 message。 */
 const HEIGHT_MESSAGE = "tiez:height";
@@ -25,14 +17,7 @@ export function EmbedScreen({ params, id }: EmbedScreenProps) {
   const query = useThreadDetail(threadId);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
-  /**
-   * 把自身高度报给父页面。
-   *
-   * 用 ResizeObserver 而不是 window.onload + 一次测量：内容会异步加载
-   * （先骨架后正文），高度在数据到达后才稳定下来。
-   * 目标 origin 用 "*"：嵌入方是任意站点，我们不知道它会从哪里嵌。
-   * 这条消息只含一个数字，不泄漏任何内容。
-   */
+  /** 用 ResizeObserver 而非一次测量：内容异步到达后高度才稳定；目标 origin 用 "*" 因为嵌入方未知 */
   useEffect(() => {
     const node = rootRef.current;
     if (!node) return;
@@ -80,17 +65,14 @@ export function EmbedScreen({ params, id }: EmbedScreenProps) {
                 已解决
               </Badge>
             ) : null}
-            <span className="font-mono text-2xs uppercase tracking-widest text-subtle-foreground">
+            <span className="font-mono text-2xs text-subtle-foreground">
               {thread.board.name}
             </span>
           </div>
-          {/*
-            标题用 target="_blank"：嵌入页在 iframe 里，
-            把完整论坛加载进那个小框里没有任何意义。
-          */}
+          {/* 嵌入页在 iframe 里：标题必须 target="_blank" 打开完整论坛，不能在那个小框里加载 */}
           <CardTitle className="mt-1">
             <a
-              href={`/t/${thread.id}`}
+              href={`/t/${thread.number}`}
               target="_blank"
               rel="noopener noreferrer"
               className="hover:underline"

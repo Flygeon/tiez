@@ -15,12 +15,7 @@ import {
   type GroupRow,
 } from "./groups-repo.ts";
 
-/**
- * 权限组的业务逻辑。
- *
- * 组只承载权限键，不承载「条件」（按板块、按时段、按文件大小）——条件引擎是另一套东西，
- * 论坛规模还撑不起它，硬上会让每条判定都变成一次配置解释。
- */
+/** 权限组只承载权限键，不承载按板块、时段、文件大小的条件。 */
 export interface GroupItem {
   id: string;
   slug: string;

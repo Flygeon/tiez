@@ -9,13 +9,7 @@ import type { ResolvedSettings } from "../settings/catalog.ts";
 import { getSettings } from "../settings/service.ts";
 import { configuredOAuthProviders, type OAuthProviderConfig, type OAuthProviderId } from "./providers.ts";
 
-/**
- * 第三方登录的业务逻辑。
- *
- * 这里只做两件事：把「上游给的资料」归一成 OAuthProfile，把「这个资料该落到
- * 哪个账号」按固定顺序判完。取 token 与重定向留在 routes.ts —— 那些是 HTTP
- * 细节，而绑定判断需要能脱离 HTTP 单测。
- */
+/** 第三方登录业务逻辑：归一上游资料并判定落到哪个账号，HTTP 细节留给 routes */
 
 /** 从上游拿到的、与本系统无关的账号资料。 */
 export interface OAuthProfile {
@@ -31,12 +25,7 @@ export interface OAuthProfile {
   emailVerified: boolean;
 }
 
-/**
- * 绑定结果。
- *
- * "linked" 只表示「这次是把新方式挂到当前登录的用户身上」——这种情况不该
- * 轮换会话，也不该把人从设置页踹走。其余两种都要建一个新会话。
- */
+/** "linked" 只表示挂到当前登录用户身上，这种情况不轮换会话 */
 export type OAuthLinkOutcome = "login" | "linked" | "created";
 
 export interface OAuthLinkResult {
@@ -46,12 +35,7 @@ export interface OAuthLinkResult {
 
 export type OAuthLinkErrorCode = "no_email" | "account_deleted";
 
-/**
- * 可预期的绑定失败。
- *
- * 单独一个类型，是因为路由要把这几种情况变成登录页上的短码
- * （?oauth_error=no_email），而不是 500。上游错误原文不进 URL。
- */
+/** 可预期的绑定失败，路由把它变成登录页短码，上游原文不进 URL */
 export class OAuthLinkError extends Error {
   readonly code: OAuthLinkErrorCode;
 
@@ -85,12 +69,7 @@ async function findOAuthAccount(
   return rows[0] ?? null;
 }
 
-/**
- * 写一条绑定记录；撞唯一索引时返回 false。
- *
- * 用 onConflictDoNothing 而不是先查后写：两个标签页同时完成授权时，
- * 「查不到」与「插进去」之间的空档足够让第二条路径也查不到。
- */
+/** 用 onConflictDoNothing 而不是先查后写，两个标签页并发授权会撞窗口 */
 async function insertOAuthAccount(input: {
   userId: string;
   provider: OAuthProviderId;
@@ -121,13 +100,7 @@ function normalizeHandle(raw: string | null): string {
   return normalized.length > 0 ? normalized : "user";
 }
 
-/**
- * 分配一个还没人用的 handle。
- *
- * 先试原名，再试 name-2、name-3…… 都不行才用随机后缀。
- * 上游登录名和站内 handle 抢同一个名字是常态（linzhiyuan 在哪都叫这个），
- * 直接冲突报错等于把「GitHub 名字太常见」变成登录失败。
- */
+/** 先试原名再试 name-2 到 name-50，都不行才用随机后缀 */
 async function allocateHandle(raw: string | null): Promise<string> {
   const base = normalizeHandle(raw);
 
@@ -166,18 +139,7 @@ async function assertLoginable(userId: string): Promise<void> {
   }
 }
 
-/**
- * 按固定顺序决定这次授权落到哪个账号。
- *
- * 顺序是安全边界，不是偏好：
- * 1. 这个上游账号已经绑过谁 —— 认绑定关系，不再看邮箱；
- * 2. 当前已登录 —— 当成「在设置页加一种登录方式」；
- * 3. 邮箱能对上且上游声明已验证 —— 当成同一个人的另一种登录方式；
- * 4. 都没有 —— 建新号。
- *
- * 第 3 步先决条件「上游声明已验证」不能省：拿一个没验证的邮箱去认领站内账号，
- * 等于上游谁能填这个邮箱，谁就能登进别人的号。
- */
+/** 绑定顺序是安全边界：先认已绑定，再认当前登录，最后才认上游已验证邮箱，未验证邮箱不得认领账号 */
 export async function linkOrCreateUser(input: {
   provider: OAuthProviderId;
   profile: OAuthProfile;
@@ -243,8 +205,7 @@ export async function linkOrCreateUser(input: {
   }
 
   if (!trustedEmail) {
-    // 没有可用邮箱就不建号：站内 accounts.email 是必填的，而编一个假邮箱
-    // 会让「找回密码」「邮件通知」全部对着一个不存在的地址发信。
+    // 没有可用邮箱就不建号：编一个假邮箱会让找回密码与通知全部发往不存在地址
     throw new OAuthLinkError("no_email", "第三方账号没有可用邮箱");
   }
 
@@ -269,8 +230,7 @@ export async function linkOrCreateUser(input: {
     if (!row) throw new Error("插入账号后没有返回行");
     createdId = row.id;
   } catch (error) {
-    // 并发注册同一个邮箱时，唯一索引会先一步拦住。这时另一条路径已经建好账号，
-    // 直接把这次授权挂上去，比回一个 500 更符合用户预期。
+    // 并发注册同一邮箱时唯一索引先拦住，把本次授权挂到已建好的账号上
     if (!isUniqueViolation(error)) throw error;
 
     const existing = await findUserByEmail(trustedEmail);
@@ -312,13 +272,7 @@ export async function linkOrCreateUser(input: {
   return { userId: createdId, outcome: "created" };
 }
 
-/**
- * GitHub 的资料。
- *
- * /user 的 email 只有用户公开邮箱时才有值；私有邮箱必须再问 /user/emails。
- * 那边一次返回全部邮箱（含主邮箱与验证状态），取「primary && verified」那条。
- * 两处都不给就按没有邮箱处理 —— 不能拿 login 拼一个 user@github 出来。
- */
+/** GitHub 私有邮箱必须走 /user/emails 取 primary 且 verified 的那条，不能自己拼 */
 export async function fetchGitHubProfile(accessToken: string): Promise<OAuthProfile> {
   const user = await githubJson<GitHubUser>("/user", accessToken);
   let email = user.email?.trim() || null;
@@ -378,13 +332,7 @@ interface OidcUserInfo {
   email_verified?: boolean | string;
 }
 
-/**
- * OIDC 的资料。
- *
- * 端点从发现文档取，token 里的 id_token 不解析：签名校验、iss/aud 校验、
- * 算法白名单全得自己做一遍，而 userinfo 端点返回的是同一批字段的已签名副本
- * （传输层由 TLS 保护），用后者是标准做法。
- */
+/** OIDC 用发现文档与 userinfo 端点，不解析 id_token，避免自己做签名与 iss/aud 校验 */
 export async function fetchOidcProfile(
   config: OAuthProviderConfig,
   accessToken: string,
@@ -454,13 +402,7 @@ export async function listOAuthAccounts(userId: string): Promise<OAuthAccountSum
   }));
 }
 
-/**
- * 解绑一个第三方账号。
- *
- * 解绑本身是删除一行，但删之前必须确认「删完还进得来」：没有密码、没有别的
- * 第三方绑定、也没有通行密钥，这一行就是这个人进站的唯一钥匙。返回 409 而不是
- * 删掉，是因为删掉之后他能做的只有重新注册 —— 而那个账号里的东西全在旧号里。
- */
+/** 解绑前必须确认还有别的登录方式，否则回 409 而不是删掉唯一钥匙 */
 export async function unlinkOAuthAccount(userId: string, provider: string): Promise<void> {
   const rows = await db
     .select({ id: oauthAccounts.id })

@@ -95,8 +95,7 @@ test("违规行号准确，且注释内容不计入违规", () => {
 });
 
 test("默认根在 apps/ 与 src/ 都不存在时退出码 0", () => {
-  // 默认根按 cwd 解析，而本仓库现在有 apps/preview，直接跑会扫到真实源码。
-  // 这条用例只验证「所有默认根都不存在」时的行为，所以把 cwd 挪到空目录。
+  // 本仓库有 apps/preview，直接跑会扫到真实源码，所以把 cwd 挪到空目录。
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ds-compliance-empty-"));
   try {
     const result = spawnSync(process.execPath, [path.join(REPO_ROOT, CLI)], {

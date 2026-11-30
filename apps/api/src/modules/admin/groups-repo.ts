@@ -2,12 +2,7 @@ import { and, asc, eq, ilike, inArray, or, sql, type SQL } from "drizzle-orm";
 import { db } from "../../db/client.ts";
 import { permissionGroupMembers, permissionGroups, users } from "../../db/schema.ts";
 
-/**
- * 权限组的数据访问。
- *
- * 成员用整体替换而不是逐个增删：后台的编辑界面本来就是「勾选一群人 → 保存」，
- * 逐个增删会让界面与接口对不上，也会让「保存时少勾了一个人」变成一次静默保留。
- */
+/** 权限组数据访问，成员整体替换而不是逐个增删，与「勾选一群人 → 保存」的界面一致。 */
 export interface GroupRow {
   id: string;
   slug: string;
@@ -152,8 +147,7 @@ export async function findInvalidUserIds(userIds: string[]): Promise<string[]> {
   const rows = await db
     .select({ id: users.id, status: users.status })
     .from(users)
-    // 用 inArray 而不是手写 any(数组)：后者会被 drizzle 当成单个参数传下去，
-    // Postgres 收到的就是 '800aceca-…' 这样一串裸值，报 malformed array literal。
+    // 用 inArray 而不是手写 any(数组)：后者会被 drizzle 当成单个参数传下去，报 malformed array literal。
     .where(inArray(users.id, userIds));
   const valid = new Set(rows.filter((row) => row.status !== "deleted").map((row) => row.id));
   return userIds.filter((id) => !valid.has(id));

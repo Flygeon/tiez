@@ -32,15 +32,7 @@ import { useState } from "react";
 import { ApiError, apiGet, apiSend } from "@/lib/api";
 import type { PasskeySummary } from "@/lib/types";
 
-/**
- * 通行密钥管理。
- *
- * 注册分两步是 WebAuthn 的规定，不是我们的选择：服务端先发一份带挑战的
- * options，浏览器把它交给认证器（指纹/面容/安全密钥）签名，签完再把结果
- * 交回服务端校验。挑战落库核销，所以中间那一步不能被跳过一个再补。
- *
- * 浏览器不支持时整块不渲染：留一个永远点不出结果的按钮，比没有更糟。
- */
+/** 注册两步是 WebAuthn 规定：挑战落库核销，中间那步不能跳过；浏览器不支持时整块不渲染 */
 
 const PASSKEYS_KEY = ["auth", "passkeys"] as const;
 

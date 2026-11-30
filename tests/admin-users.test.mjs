@@ -6,20 +6,7 @@ import { boards, users } from "../apps/api/src/db/schema.ts";
 import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { buildServer } from "../apps/api/src/server.ts";
 
-/**
- * 成员管理（后台「成员与角色」页签）的集成测试。
- *
- * **为什么要它**：这一页做的是「同一条路由对不同账号给出不同结果」，而且三个动作
- * 都不可逆或近乎不可逆 —— 禁言错人、删错账号、把删除权限漏给维护者，都不会抛异常，
- * 只会在几小时后被人发现。所以每个动作都要有用例盯着。
- *
- * **为什么删除分成两个用例**：删除方式由数据决定（没有审计痕迹就物理删除，有就软删除），
- * 这是本模块最容易写错的地方：写反了要么在物理删除时撞外键直接 500，
- * 要么把测试号永远留在库里。两个方向各测一次。
- *
- * **为什么权限用「现授现收」**：admin_privilege_grants 是全局状态，
- * 挂在 u_member 上不收回，后面依赖「成员无权」的用例就会莫名其妙通过或失败。
- */
+/** 成员管理：删除方式由审计痕迹决定（有则软删、无则物理删），权限现授现收。 */
 
 const PASSWORD = "test-password-12345";
 
@@ -83,13 +70,7 @@ async function listUsers(query) {
   return JSON.parse(res.body).users;
 }
 
-/**
- * 清场。
- *
- * 顺序有依据：先清引用 users 的内容表（posts.author_id 是 restrict），
- * 再清权限授予（它 cascade，但用户是软删除、不会真的消失，所以显式清），
- * 最后软删除账号并腾出 handle / email 两个唯一键。
- */
+/** 清场：先清引用用户的表（posts.author_id 是 restrict），再清权限授予，最后软删账号腾出唯一键。 */
 async function cleanup() {
   const uid = "(select id from users where handle like 'u\\_%')";
   await db.execute(sql.raw("delete from admin_privilege_grants where user_id in " + uid));
@@ -99,14 +80,7 @@ async function cleanup() {
   await db.execute(sql.raw("delete from subscriptions where user_id in " + uid));
   await db.execute(sql.raw("delete from notifications where user_id in " + uid));
   await db.execute(sql.raw("delete from entries where created_by in " + uid));
-  // 改名前缀不能带着原 handle：本文件大量用例按 q=<handle> 搜索，
-  // 上一轮遗留的 u_traced_del_123 会被 ilike '%u_traced%' 一并命中，
-  // 断言就从「查到 1 条」变成「查到 2 条」。用 id 当新名字，谁也撞不上。
-  //
-  // 三个细节都有依据：
-  //   - displayName 也要改：搜索同时匹配 handle 与 displayName，只改前者仍会命中；
-  //   - 不用 LIKE 'u\_%'：反斜杠在标准字符串里是普通字符，那个模式其实匹配不到任何东西；
-  //   - 取 id 前 16 位：handle 是 varchar(32)，36 位 uuid 拼上去直接报 22001。
+  // 改名前缀不能带原 handle（q 搜索会串），同时改 displayName，且只取 id 前 16 位。
   await db.execute(sql.raw(
     "update users set status = 'deleted', " +
     "handle = 'gone_' || substr(id::text, 1, 16), " +
@@ -188,8 +162,7 @@ describe("成员列表", () => {
     const rows = await listUsers("q=u_never&limit=10");
     const never = rows.find((row) => row.handle === "u_never");
     assert.ok(never, "按 handle 搜不到刚建的账号");
-    // 登录会写 lastSeenAt（auth/repo.ts:132），没登录过就必须是 null，
-    // 否则前端「从未登录」这一档永远不会出现。
+    // 没登录过 lastSeenAt 必须是 null，否则前端「从未登录」一档永不出现。
     assert.equal(never.lastSeenAt, null);
 
     const self = (await listUsers("q=u_admin&limit=10")).find((row) => row.handle === "u_admin");
@@ -311,8 +284,7 @@ describe("删除账号", () => {
     const grant = await write("u_admin", "PUT", "/api/admin/privileges/" + accounts[2].id, { grants: ["admin:users"] });
     assert.equal(grant.statusCode, 200, grant.body);
 
-    // 权限判定每次都查授予表，不用重新登录也能立刻生效；
-    // 而登录限流是 5 次/分钟，重登反而会让后面的用例撞 429。
+    // 权限判定每次查授予表，现授立即生效；重登反而会撞 5 次/分钟限流。
 
     const res = await write("u_member", "DELETE", "/api/admin/users/" + victim);
     assert.equal(res.statusCode, 403, "删除仍应只有管理员能做：" + res.body);

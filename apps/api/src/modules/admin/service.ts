@@ -44,29 +44,21 @@ import {
   type AdminUserRow,
 } from "./repo.ts";
 
-/**
- * 管理后台的业务逻辑。
- *
- * **只有 admin 能进**。moderator 管内容，admin 管结构与角色 ——
- * 这两条线要分开：一个能禁言的人不该同时能改角色。
- */
+/** 管理后台业务逻辑：moderator 管内容、admin 管结构与角色，两条线分开。 */
 
 export type Role = "member" | "veteran" | "moderator" | "admin";
 
-/**
- * 判定能不能做某件后台的事。
- *
- * 现在走权限表而不是 role === "admin"：权限清单与路由映射都在 privileges.ts，
- * 这里只是按「这个函数属于哪一块」点名要哪个权限。
- */
+/** 按权限表判定能不能做某件后台的事，权限清单与路由映射都在 privileges.ts。 */
 
 /* ---------- 用户管理 ---------- */
 
 export interface UserListItem {
   id: string;
+  /** 会员编号，注册顺序，从 1 开始。 */
+  memberNo: number;
   handle: string;
   displayName: string;
-  email: string;
+  email: string | null;
   role: Role;
   status: string;
   trustLevel: number;
@@ -79,6 +71,7 @@ export interface UserListItem {
 function toUserItem(row: AdminUserRow): UserListItem {
   return {
     id: row.id,
+    memberNo: row.memberNo,
     handle: row.handle,
     displayName: row.displayName,
     email: row.email,
@@ -106,8 +99,7 @@ export async function getUsers(
       ? params.role
       : undefined;
 
-  // 不传状态时默认隐藏已注销账号（含软删除后腾出的 xxx_del_ 记录），
-  // 想查它们就显式选「已注销」：把注销记录混在日常列表里只会带来误操作。
+  // 不传状态时默认隐藏已注销账号，想查需显式选「已注销」。
   const status =
     params.status === "active" || params.status === "suspended" || params.status === "deleted"
       ? params.status
@@ -138,22 +130,12 @@ export async function setUserRole(
   const target = await findUserBrief(targetId);
   if (!target) throw notFound("用户不存在");
 
-  /**
-   * 不能改自己的角色。
-   *
-   * 一个手滑把自己降成 member 的管理员，需要另一个管理员来救 ——
-   * 而如果他是唯一的管理员，这个站就再也进不去后台了。
-   */
+  /** 不能改自己的角色：唯一管理员会把自己锁在后台外。 */
   if (targetId === actor.id) {
     throw validationFailed("不能修改自己的角色");
   }
 
-  /**
-   * 不能把最后一个管理员降级。
-   *
-   * 这和「不能停用自己」是同一条规则的两种表现：站点必须始终至少有一个
-   * 能进后台的人，否则管理功能等于自毁。
-   */
+  /** 不能降级最后一个管理员：站点必须始终至少有一个能进后台的人。 */
   if (target.role === "admin" && role !== "admin") {
     const admins = await countAdmins();
     if (admins <= 1) {
@@ -198,12 +180,7 @@ function toBoardItem(row: AdminBoardRow): BoardItem {
   };
 }
 
-/**
- * 板块 slug 规则。
- *
- * 它出现在 URL（/b/:slug）里，所以只允许小写字母数字与连字符。
- * 与条目的 slug 规则一致 —— 同一类东西用同一套规则，省得记两套。
- */
+/** 板块 slug 出现在 /b/:slug，只允许小写字母数字与连字符。 */
 const BOARD_SLUG = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;
 
 export async function getBoards(user: SessionUser): Promise<{ boards: BoardItem[] }> {
@@ -272,12 +249,7 @@ export async function patchBoard(
   const before = await findBoardByIdAdmin(boardId);
   if (!before) throw notFound("板块不存在");
 
-  /**
-   * slug 不可改。
-   *
-   * 它已经出现在 URL、外部链接与可能的 [[链接]] 里；改 slug 等于让所有
-   * 指向这个板块的地址失效。要换 slug 应该新建板块再迁移内容。
-   */
+  /** slug 不可改：它已出现在 URL、外部链接与 [[链接]] 里，改了会让所有地址失效。 */
   await updateBoard(boardId, {
     ...(input.name !== undefined ? { name: input.name.trim() } : {}),
     ...(input.summary !== undefined ? { summary: input.summary } : {}),
@@ -301,13 +273,7 @@ export async function patchBoard(
 
 /* ---------- 成员处置 ---------- */
 
-/**
- * 后台里的禁言 / 解禁。
- *
- * 与治理台共用同一张 users.status 与同一批审计动作：
- * 「谁能禁言」在治理台是角色、在后台是 admin:users 权限，但**结果必须是同一件事**，
- * 否则同一个账号在两处显示成两种状态，当事人自己也会收到两份不同的解释。
- */
+/** 后台禁言/解禁与治理台共用 users.status 与同一批审计动作。 */
 export async function setUserSuspension(
   actor: SessionUser,
   targetId: string,
@@ -343,13 +309,7 @@ export async function setUserSuspension(
   return { status: next };
 }
 
-/**
- * 后台里的删除账号。
- *
- * 物理删除还是软删除由数据自己决定（见 moderation/service.ts 的 deleteUserAccount），
- * 这里只多做两件事：先按 admin:users 判权限，再把返回结果原样交给前端显示。
- * 删除本身仍然只允许 role = admin —— 维护者能禁言，但不该能抹掉一个账号。
- */
+/** 删除账号只允许 role = admin，物理删还是软删由 deleteUserAccount 决定。 */
 export async function deleteAccount(
   actor: SessionUser,
   targetId: string,
@@ -361,17 +321,7 @@ export async function deleteAccount(
   return deleteUserAccount(actor, targetId, ip);
 }
 
-/**
- * 后台里的重置密码。
- *
- * 这个项目没有邮件设施，也就没有「点邮件里的链接自己设新密码」这条路，
- * 于是只能由管理员现场生成一串临时密码、一次性显示给操作者，由他转交给本人。
- * 因此返回值里的明文密码**不会**进审计日志：日志是长期留存的东西，
- * 里面留一份别人的可用密码，等于把一次性的临时凭证变成永久凭证。
- *
- * 重置后踢掉该账号全部会话 —— 旧密码之所以要重置，往往正是因为
- * 「有人知道它」，那个人的会话不能因为它不知道新密码就继续有效。
- */
+/** 重置密码：无邮件设施只能一次性显示临时密码，明文不进审计，并踢掉该账号全部会话。 */
 export async function resetUserPassword(
   actor: SessionUser,
   targetId: string,
@@ -401,14 +351,7 @@ export async function resetUserPassword(
 }
 /* ---------- 板块：删除 ---------- */
 
-/**
- * 删板块。
- *
- * **只允许删空板块**。有主题的板块不给删，也不做「连主题一起删」——
- * 那是一次不可逆的批量删除，而用户在后台点的是一个标着「删除板块」的按钮，
- * 他不会预料到几百篇主题跟着消失。要腾位置就把主题移走或归档，
- * 这两件事都有独立的入口，也都有独立的风险提示。
- */
+/** 只允许删空板块：有主题就拒绝，不做「连主题一起删」的不可逆批量删除。 */
 export async function deleteBoard(
   user: SessionUser,
   boardId: string,
@@ -468,15 +411,7 @@ export async function getTags(
   return { tags: rows.map(toTagItem) };
 }
 
-/**
- * 改名 / 改 slug。
- *
- * slug 可以改，与板块 slug 的处理不同：标签 slug 是用户打出来的词，
- * 而实际上「整理标签」最常做的事就是修错别字（`vue3` / `vue-3` / `Vue3` 归一）。
- * 板块 slug 出现在路径与外部链接里，标签只出现在筛选参数里，改错的代价小得多。
- *
- * 唯一索引冲突翻成 409：两个标签撞成同一个 slug 是用户可预期的事故，不是 500。
- */
+/** 标签 slug 可改（只出现在筛选参数里），唯一索引冲突翻成 409。 */
 export async function patchTag(
   user: SessionUser,
   tagId: string,
@@ -523,13 +458,7 @@ export async function patchTag(
   return toTagItem(after);
 }
 
-/**
- * 合并标签：把 source 上挂的主题全部移交 target，然后删掉 source。
- *
- * 这是唯一能真正「减少标签数量」的操作 —— 改名只是换皮，同义标签（
- * `前端` / `frontend`）会永远并排存在。合并不可撤销，所以审计里记下
- * 来源与目标的完整快照，事后能查出「这个标签是被谁并到哪去了」。
- */
+/** 合并标签把 source 的主题全部移交 target 再删 source，不可撤销，审计记下双方快照。 */
 export async function mergeTag(
   user: SessionUser,
   sourceId: string,
@@ -583,12 +512,7 @@ export interface InvitationItem {
   status: InvitationStatus;
 }
 
-/**
- * 状态由数据算出来，不落库。
- *
- * 落一个 status 列就要有人负责在过期那一刻把它改掉 ——
- * 那个「有人」最终会是没人，于是列表里全是显示「有效」的死码。
- */
+/** 邀请码状态由数据算出、不落库。 */
 function toInvitationItem(row: InvitationRow): InvitationItem {
   const expired = row.expiresAt !== null && row.expiresAt.getTime() <= Date.now();
   const usedUp = row.maxUses > 0 && row.usedCount >= row.maxUses;
@@ -616,8 +540,7 @@ function toInvitationItem(row: InvitationRow): InvitationItem {
 }
 
 export async function getInvitations(actor: SessionUser): Promise<{ invitations: InvitationItem[] }> {
-  // 邀请码归在 admin:users 这一扇门里：它决定「谁能进来」，
-  // 与成员管理是同一件事的两头。再开一扇门只会让授权表越来越长。
+  // 邀请码归在 admin:users 权限下，它决定「谁能进来」。
   await assertAdminPrivilege(actor, "admin:users");
   const rows = await listInvitations();
   return { invitations: rows.map(toInvitationItem) };
@@ -682,15 +605,7 @@ export async function revokeInvitationCode(
   return { id };
 }
 
-/**
- * 板块版主名单。
- *
- * 候选人是「除已在名单里的人之外的可选成员」，支持按关键词搜 ——
- * 站点一大，靠一页列表翻人是不可用的。
- *
- * 文案里的「版主」不是角色：它只在这个板块里生效，账号的角色仍然是 member。
- * 想给全站权限，那要改角色，是另一扇门（admin:users）。
- */
+/** 板块版主只在该板块生效，账号角色仍是 member；候选人排除已在名单者并支持搜索。 */
 export interface BoardModeratorPayload {
   moderators: BoardModeratorItem[];
   candidates: GrantableUser[];
@@ -707,8 +622,7 @@ export async function getBoardModerators(
 
   const moderators = await listBoardModerators(boardId);
   const taken = new Set(moderators.map((item) => item.id));
-  // 候选人用成员搜索而不是 listGrantableUsers：后者只给「维护者/管理员或已授过后台权限的人」，
-  // 而板块版主恰恰常常要从普通成员里挑 —— 用那份策展名单会让候选框看起来是空的。
+  // 候选人用成员搜索而非 listGrantableUsers：板块版主常要从普通成员里挑。
   const candidates = (
     await listUsers({ query: query || undefined, offset: 0, limit: 20 })
   ).rows
@@ -759,19 +673,11 @@ export async function setBoardModerators(
 
   return { moderators: after };
 }
-/**
- * 审计日志的保留与清理。
- *
- * 这一块**不放进后台权限表**：审计日志记录的是所有人的操作，包括那些被授予了
- * admin:* 单项权限的人。让「能禁言」顺带变成「能抹掉禁言记录」，那整套留痕
- * 就没有意义了。所以路径 /api/admin/audit 故意不登记在 privilegeForPath 里，
- * 由 preHandler 落到「仅 role = admin」，这里再判一次是纵深防御。
- */
+/** 审计日志路径不登记在 privilegeForPath，只认 admin:privileges，service 再判一次作纵深防御。 */
 const AUDIT_TARGET_ID = "00000000-0000-0000-0000-000000000000";
 
 async function assertSiteAdmin(actor: SessionUser): Promise<void> {
-  // 角色升级成权限组之后，「管理员」= 勾了 admin:privileges 的那一档人。
-  // 这里再判一次是因为 preHandler 只保证「路由登记过」，纵深防御仍然要留。
+  // 「管理员」= 勾了 admin:privileges 的那一档人，这里再判一次作纵深防御。
   if (!(await hasGrant(actor.id, "admin:privileges"))) {
     throw forbidden("只有管理员可以管理审计日志");
   }
@@ -803,10 +709,7 @@ export async function getAuditOverview(actor: SessionUser): Promise<AuditOvervie
   };
 }
 
-/**
- * 真的删。删完写一条 audit.prune ——
- * 「谁在什么时候抹掉了哪一段日志」本身是最该被记住的一条。
- */
+/** 删完必须写一条 audit.prune 审计记录。 */
 export async function pruneAudit(
   actor: SessionUser,
   ip: string | null,

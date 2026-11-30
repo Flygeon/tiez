@@ -3,15 +3,7 @@ import * as AvatarPrimitive from "@radix-ui/react-avatar";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "../../lib/utils";
 
-/**
- * Avatar — identity mark for a person or entity.
- *
- * Radix owns the hard part: image load failure and the fallback swap. The
- * wrapper only decides size, shape and how dense the fallback initials look.
- *
- * Sizes map to control heights already used elsewhere (24/32/40/56/80), so an
- * avatar lines up with the input or button next to it without a magic number.
- */
+/** 图片失败与 fallback 交给 Radix；这里只定尺寸与形状，尺寸对齐 24/32/40/56/80 控件高度 */
 const avatarVariants = cva(
   "relative inline-flex shrink-0 select-none items-center justify-center overflow-hidden bg-surface-muted font-medium text-muted-foreground",
   {
@@ -25,8 +17,7 @@ const avatarVariants = cva(
         xl: "size-20 text-xl",
       },
       shape: {
-        // Avatars are the one place the design system rounds aggressively:
-        // a circular face is read as a person, a square one as a category.
+        // 这里是设计系统唯一敢用大圆角的地方：圆脸读作人，方脸读作分类
         circle: "rounded-full",
         square: "rounded-md",
       },
@@ -94,8 +85,7 @@ export const Avatar = React.forwardRef<
   ) => (
     <AvatarPrimitive.Root
       ref={ref}
-      // The root is the labelled element: initials alone ("林") are not a
-      // usable name for a screen reader, and the image may not load at all.
+      // 根节点才是带名元素：单字缩写不足以当读屏名字，图片还可能没加载
       role={name ? "img" : undefined}
       aria-label={name || undefined}
       className={cn(avatarVariants({ size, shape, tone }), className)}
@@ -128,12 +118,7 @@ export interface AvatarStackProps extends React.HTMLAttributes<HTMLDivElement> {
   ringClassName?: string;
 }
 
-/**
- * AvatarStack — overlapping faces with a "+N" overflow chip.
- *
- * Overlap is a negative inline margin rather than absolute positioning, so the
- * stack still reports a correct width to flexbox and to assistive tech order.
- */
+/** 层叠用负 inline margin 而非绝对定位，宽度与读屏顺序仍正确 */
 export const AvatarStack = React.forwardRef<HTMLDivElement, AvatarStackProps>(
   (
     {
@@ -162,8 +147,7 @@ export const AvatarStack = React.forwardRef<HTMLDivElement, AvatarStackProps>(
         {visible.map((face, index) => (
           <span
             key={face.key ?? index}
-            // rounded-full keeps the separating ring circular; the ring lives
-            // on the wrapper so two overlapping faces do not clip each other.
+            // rounded-full 保住分隔环是圆的；环放外层，避免相邻头像互相裁切
             className={cn(
               "inline-flex rounded-full ring-2",
               ringClassName,

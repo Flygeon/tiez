@@ -184,38 +184,7 @@ export async function listTransactions(params: {
   };
 }
 
-/**
- * 某个来源事件是否已经入过账（按事件，而不是按人）。
- *
- * 点赞接口是幂等的：同一个人的同一层可以反复点、反复取消。加分必须只发生一次，
- * 所以去重键是「哪一层被谁点了」——取消点赞不扣分、再点也不再加，
- * 否则刷分只要点两下。
- */
-export async function hasTransaction(
-  type: string,
-  referenceType: string,
-  referenceId: string,
-): Promise<boolean> {
-  const rows = await db
-    .select({ id: currencyTransactions.id })
-    .from(currencyTransactions)
-    .where(
-      and(
-        eq(currencyTransactions.type, type),
-        eq(currencyTransactions.referenceType, referenceType),
-        eq(currencyTransactions.referenceId, referenceId),
-      ),
-    )
-    .limit(1);
-  return rows.length > 0;
-}
-
-/**
- * 某天某人某层楼是否已经因为「获赞」入过账。
- *
- * 与 hasTransaction 分开：那条按 referenceId 精确查，而获赞的去重键是
- * 「post:<id>:<点赞人>」——点赞人写在 referenceId 里，一次查询就能判定。
- */
+/** 按 referenceId 前缀判断获赞是否入账，去重键形如 post:<id>:<点赞人> */
 export async function hasTransactionLike(
   type: string,
   referenceType: string,
@@ -235,12 +204,7 @@ export async function hasTransactionLike(
   return rows.length > 0;
 }
 
-/**
- * 某人今天（按给定起点）已经靠这些类型进账多少。
- *
- * 用 SUM 而不是记一个当日计数器：计数器一旦与流水对不上就再也修不回来，
- * 求和慢一点但永远是对的，而且这个查询命中 (user_id, created_at) 索引。
- */
+/** 当日入账用 SUM 求和而非维护计数器：计数器与流水一旦对不上就修不回来 */
 export async function sumEarnedSince(
   userId: string,
   currencyCode: string,
@@ -295,12 +259,7 @@ export async function listLevelTiers(): Promise<
     .orderBy(levelTiers.level);
 }
 
-/**
- * 一批楼层的打赏记录，供主题详情一次性取回。
- *
- * 主题页要显示「谁打赏了哪一层」，逐层查会产生 N 次往返；
- * 这里按 id 集合一次查完，调用方自己按 postId 分组。
- */
+/** 按楼层 id 集合一次查完打赏记录，避免逐层查询的 N 次往返 */
 export async function listRewardsForPosts(postIds: string[]): Promise<
   Array<{
     postId: string;

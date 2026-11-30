@@ -22,31 +22,11 @@ import {
 import { deleteSettings, loadSettings, upsertSettings } from "./repo.ts";
 import { decryptSecret, encryptSecret, secretStateOf, type SecretState } from "./secrets.ts";
 
-/**
- * 站点设置服务。
- *
- * 为什么要缓存：设置会被每一次发帖校验、每一次 feed 渲染读到。
- * 不缓存的话每条正文校验都要多一次数据库往返，而设置几乎从不变。
- *
- * 为什么 TTL 是 30 秒而不是「永不过期 + 写时失效」：
- * 单进程下写时失效已经够用，但部署成多副本时，A 副本改了设置，
- * B 副本的缓存不会收到通知 —— 30 秒是「改完等一会儿自然会好」的上限，
- * 也是「不用为设置引入一个 pub/sub」的代价。
- *
- * 为什么要做并发去重（inflight）：冷启动时同时进来 50 个请求，
- * 没有去重就是 50 次全表读，而它们要的完全是同一份数据。
- * 第一个请求去查库，其余的等它 —— 这也是「缓存击穿」的标准解法。
- */
+/** 站点设置服务：30 秒 TTL 容忍多副本延迟，inflight 去重防冷启动缓存击穿。 */
 
 const CACHE_TTL_MS = 30_000;
 
-/**
- * stored 是「库里确实有这一行」的键。
- *
- * 不能靠「值是不是空」来判断：库缺某项时原始值会被默认值填上，
- * 于是「从没配过」与「配成了默认值」看起来一模一样 —— 而环境变量回退
- * 只该在从没配过时生效，否则库里明确写成默认值的那一项会被 env 顶掉。
- */
+/** stored 记录库里确实有这一行的键：env 回退只对从没配过的项生效。 */
 let cache: { raw: Record<string, SettingValue>; stored: Set<string>; expiresAt: number } | null = null;
 
 /** 最近一次算出来的、业务代码可直接用的一份。限速钩子这类同步路径要用它。 */
@@ -60,13 +40,7 @@ export function invalidateSettingsCache(): void {
   cache = null;
 }
 
-/**
- * 库里的值叠加在默认值上。库缺某一项时该用默认值，而不是 undefined。
- *
- * 历史兼容：早期版本用布尔 registration.enabled，现在换成三态 registration.mode。
- * 老库里可能还留着那一行 —— 认它，但不写回去（下次保存设置时自然会被新键取代）。
- * 不认的话，升级后「关闭注册」的站点会突然重新开放注册。
- */
+/** 库值叠加在默认值上，旧布尔 registration.enabled 仍按三态 mode 读取。 */
 async function loadMerged(): Promise<{
   merged: Record<string, SettingValue>;
   stored: Set<string>;
@@ -118,12 +92,7 @@ async function getRawSettings(): Promise<{
   return cache!;
 }
 
-/**
- * 把库里的密文换成明文，顺便算出每一项的对外状态。
- *
- * 返回值里的 values 只在本进程内流转，绝不进接口响应：后台表单读到的
- * 是 states（已配置 / 未配置 / 需要重填），不是值本身。
- */
+/** 解密库里的密文并算出每项状态：values 只在进程内流转，接口只给 secrets 状态。 */
 function materialize(raw: Record<string, SettingValue>): {
   values: Record<string, SettingValue>;
   secrets: Record<string, SecretState>;
@@ -141,24 +110,26 @@ function materialize(raw: Record<string, SettingValue>): {
   return { values, secrets };
 }
 
-/**
- * 「库里的值 → 环境变量 → 代码默认值」的回退。
- *
- * 回退是为了不破坏已有部署：升级前靠 MAIL_URL / OAUTH_* 跑起来的站点，
- * 升级后不改任何配置也应继续工作。库里一旦填了值，就以库里的为准 ——
- * 只有一个方向，不存在「两边都算」的中间态。
- */
+/** 回退顺序「库里的值 → 环境变量 → 代码默认值」，库里填了值就以库为准。 */
 function withEnvFallbacks(resolved: ResolvedSettings, stored: Set<string>): ResolvedSettings {
-  /**
-   * 库里有这一行就认定管理员表过态，env 不得再插话；
-   * 没有这一行才让 env 先于目录默认值。参数顺序：key、env 值、当前（默认）值。
-   */
+  /** 库里有这一行就认定管理员表过态、env 不得插话；参数顺序：key、env 值、当前值。 */
   const pick = (key: string, envValue: string, current: string): string =>
     stored.has(key) ? current : envValue || current;
 
   return {
     ...resolved,
+    /** 通道没在库里表过态时按环境变量推断：只有 RESEND_API_KEY 的部署默认走 Resend。 */
+    mailProvider: stored.has("mail.provider")
+      ? resolved.mailProvider
+      : env.RESEND_API_KEY && !env.MAIL_URL
+        ? "resend"
+        : "smtp",
     mailSmtpUrl: pick("mail.smtpUrl", env.MAIL_URL ?? "", resolved.mailSmtpUrl),
+    mailResendApiKey: pick(
+      "mail.resendApiKey",
+      env.RESEND_API_KEY ?? "",
+      resolved.mailResendApiKey,
+    ),
     mailFrom: pick("mail.from", env.MAIL_FROM, resolved.mailFrom),
     mailLog: stored.has("mail.log")
       ? resolved.mailLog
@@ -175,19 +146,12 @@ function withEnvFallbacks(resolved: ResolvedSettings, stored: Set<string>): Reso
   };
 }
 
-/**
- * 把「有没有邮件通道」叠到邮件相关的两项上。
- *
- * 没有 SMTP 时，无论后台怎么勾，「找回密码」和「要求验证邮箱」都不生效：
- * 一个点下去只会告诉用户「邮件已发送」、实际什么也没发生的按钮，
- * 比没有这个按钮更让人困惑。生效值统一在这里算，消费点不用各记一遍。
- *
- * 顺手把最终生效的 SMTP 配置推给发信模块：它不读数据库（那会让邮件模块
- * 依赖设置模块，反过来又被打回来成环），只在收到配置时重建连接。
- */
+/** 没有 SMTP 时找回密码与邮箱验证一律不生效，并把生效的 SMTP 配置推给发信模块。 */
 function applyMailGate(resolved: ResolvedSettings): ResolvedSettings {
   const available = configureMail({
+    provider: resolved.mailProvider,
     smtpUrl: resolved.mailSmtpUrl,
+    resendApiKey: resolved.mailResendApiKey,
     from: resolved.mailFrom,
     logToConsole: resolved.mailLog,
   });
@@ -215,14 +179,7 @@ export async function getSettings(): Promise<ResolvedSettings> {
   return resolved;
 }
 
-/**
- * 同步拿一份设置。给限速钩子这类「必须在同步上下文里回答」的地方用。
- *
- * 语义：返回最近一次已知的值，并顺手触发后台刷新。
- * 第一次调用（还没有任何快照）时先返回全默认值 —— 此时限速按默认的
- * 60 次/分钟生效，30 秒内就会换成库里的真实值。宁可短暂按默认值限，
- * 也不要为了「首请求绝对准确」在钩子里 await 一次数据库。
- */
+/** 同步拿最近一次设置并触发后台刷新；首次调用返回全默认值，不在钩子里 await 数据库。 */
 export function getSettingsSnapshot(): ResolvedSettings {
   if (cache && cache.expiresAt > Date.now()) {
     if (!snapshot) snapshot = resolveAll(cache.raw, cache.stored);
@@ -236,13 +193,7 @@ export function getSettingsSnapshot(): ResolvedSettings {
   return snapshot ?? resolveAll(defaultSettings(), new Set());
 }
 
-/**
- * 后台设置页的载荷。
- *
- * settings 里**没有敏感项的明文**：secret 键在这里一律是 ""，
- * 真实状态放在 secrets 里（已配置 / 未配置 / 需要重填）。
- * 表单据此显示「已保存，留空表示不修改」，而不是把密文塞进输入框。
- */
+/** 后台设置载荷：secret 键一律为空串，真实状态放在 secrets 里。 */
 export interface SettingsPayload {
   settings: Record<string, SettingValue>;
   catalog: typeof SETTING_DEFINITIONS;
@@ -254,13 +205,7 @@ export interface SettingsPayload {
   oauthCallbackUrls: Record<string, string>;
 }
 
-/**
- * 后台表单读到的值必须和「表单能编辑的形态」一致。
- *
- * site_settings.value 是 jsonb：字符串存进去，读回来是解过一层的值。
- * 通用表单按 type=string 渲染时遇到数组会把输入框显示成 "[object Object]"，
- * 菜单编辑器也认不出它不是 JSON 文本。所以这一层就地把 JSON 文本类设置还原成文本。
- */
+/** jsonb 读回来已解一层，navmenu 这类设置要还原成 JSON 文本再交给表单。 */
 function normalizeForForm(raw: Record<string, SettingValue>): Record<string, SettingValue> {
   const out: Record<string, SettingValue> = { ...raw };
   for (const definition of SETTING_DEFINITIONS) {
@@ -300,13 +245,7 @@ export async function getSettingsPayload(): Promise<SettingsPayload> {
   };
 }
 
-/**
- * 改设置。
- *
- * 校验顺序是「先全部逐项校验、再跨字段校验、最后才写库」：
- * 逐项校验中途失败时不能已经写进去一半，否则用户看到「保存失败」，
- * 但站点已经按半套新设置跑起来了。
- */
+/** 改设置先全部逐项校验、再跨字段校验、最后才写库，避免写进去一半。 */
 export async function updateSettings(
   actor: SessionUser,
   values: Record<string, unknown>,
@@ -334,8 +273,7 @@ export async function updateSettings(
     if (definition.type === "secret") {
       secretKeys.add(key);
       if (definition.requiresRestart) restart.add(key);
-      // 三态：不传 = 不动；空串 = 清除；非空 = 覆盖。
-      // 留空不能等于清除，否则每保存一次别的项，都会把没重填的密钥抹掉。
+      // 三态：不传不动；空串清除；留空不等于清除，否则保存别的项会抹掉密钥。
       if (raw === null || raw === undefined) continue;
       if (typeof raw !== "string") {
         throw validationFailed(definition.label + "必须是文本", [
@@ -375,12 +313,7 @@ export async function updateSettings(
   if (cleared.length > 0) await deleteSettings(cleared);
   invalidateSettingsCache();
 
-  /**
-   * 审计里只写「已设置 / 已清除」，不写密钥本身。
-   *
-   * 审计表和设置表一样会被备份、会被导出，把密文抄过去等于让一处泄漏
-   * 变成两处，而且换了 SETTINGS_SECRET 之后那串密文既解不开也删不掉。
-   */
+  /** 审计里只写「已设置 / 已清除」，不写密钥本身。 */
   const auditValue = (key: string, value: SettingValue | undefined): SettingValue => {
     if (!secretKeys.has(key)) return value ?? "";
     return value ? "已设置" : "已清除";
@@ -390,8 +323,7 @@ export async function updateSettings(
     actorId: actor.id,
     action: "settings.update",
     targetType: "settings",
-    // 审计表的 target_id 是非空 uuid，而设置项的键不是 uuid，
-    // 所以这里用站点占位 id，具体改了哪些键记在 after 里。
+    // 审计表 target_id 必须是非空 uuid，设置项的键不是，改用站点占位 id 并把键记进 after。
     targetId: "00000000-0000-0000-0000-000000000000",
     before: Object.fromEntries(
       [...coerced, ...cleared.map((key) => ({ key, value: "" }))].map((entry) => [
@@ -414,13 +346,7 @@ export async function updateSettings(
   };
 }
 
-/**
- * 导出的站点配置。
- *
- * secrets 里只有状态（已配置 / 未配置 / 需要重填），没有明文也没有密文：
- * 密文换一台机器就解不开，带着它只会让人以为「导入完就自动还原了」。
- * 迁移到新机器时密钥要单独重填，这一点由 skippedSecrets 在导入时明确告知。
- */
+/** 导出的配置里 secrets 只有状态、没有明文密文，迁移时密钥需在导入后单独重填。 */
 export interface SettingsExport {
   format: "tiez-settings";
   version: 1;
@@ -472,12 +398,7 @@ function parseSettingsExport(payload: unknown): Record<string, SettingValue> {
   return settings as Record<string, SettingValue>;
 }
 
-/**
- * 导入配置：复用 updateSettings 的整套校验。
- *
- * 不另写一份校验，是为了让「导入」和「在后台手填」走完全相同的规则 ——
- * 两条路径各写一遍校验，迟早有一条能写进另一条拒绝的值。
- */
+/** 导入配置复用 updateSettings 的整套校验，避免两条路径的规则分叉。 */
 export async function importSettings(
   actor: SessionUser,
   payload: unknown,
@@ -513,21 +434,14 @@ export async function importSettings(
 /** 页脚允许的标签。只有链接和最基本的排版，没有 style/script/img/iframe。 */
 const FOOTER_ALLOWED_TAGS = ["a", "br", "strong", "em", "p", "span"];
 
-/**
- * 页脚 HTML 清洗。管理员填的是 HTML，但「管理员」不等于「可以注入 XSS」：
- * 账号可能被盗、也可能有人只是粘贴了一段从别处抄来的代码。
- *
- * 链接强制补 rel="nofollow ugc noopener" —— 页脚是全站每页都有的位置，
- * 一个没加 nofollow 的外链等于把全站权重白送出去。
- */
+/** 页脚 HTML 清洗，链接强制补 rel="nofollow ugc noopener"。 */
 export function sanitizeFooterHtml(html: string): string {
   if (!html) return "";
   return sanitizeHtml(html, {
     allowedTags: FOOTER_ALLOWED_TAGS,
     allowedAttributes: { a: ["href", "rel", "target"] },
     allowedSchemes: ["http", "https", "mailto"],
-    // 不在白名单里的标签连同其中的文字一起丢弃。
-    // 宁可让一段没见过的标记整段消失，也不要把它的内容拼进页面。
+    // 白名单外的标签连同文字整段丢弃，不把没见过标记的内容拼进页面。
     disallowedTagsMode: "discard",
     transformTags: {
       a: (tagName, attribs) => ({
@@ -555,6 +469,8 @@ export interface PublicConfig {
   footerScope: ResolvedSettings["footerScope"];
   /** 版权署名；留空时前端用 siteTitle。 */
   footerCopyright: string;
+  /** 首页要不要显示右侧栏。false 时主列表铺满整宽。 */
+  railVisible: boolean;
   registrationMode: ResolvedSettings["registrationMode"];
   /** 兼容旧前端：registrationMode === "open" 的布尔投影。 */
   registrationEnabled: boolean;
@@ -582,21 +498,11 @@ export interface PublicConfig {
   passwordResetEnabled: boolean;
   /** 未验证邮箱的账号能不能写。没配 SMTP 时恒为 false。 */
   emailVerificationRequired: boolean;
-  /**
-   * 已配置的第三方登录提供方。空数组 = 登录页不出现那一组按钮。
-   *
-   * 只给 id 与显示名：scope、端点、client id 都是服务端的私事，
-   * 公开配置会原样进浏览器，多放一个字段就是多一次不该有的泄漏。
-   */
+  /** 已配置的第三方登录提供方，只给 id 与显示名，空数组则不出现按钮。 */
   oauthProviders: OAuthProviderSummary[];
 }
 
-/**
- * 公开配置：不登录也能拿，所以只放「给页面渲染用的」那几项。
- *
- * 哪些项能出去由 catalog 的 public 标记决定，这里不另写一份名单 ——
- * 两份名单迟早会不一致，而「公开了一个本该私有的设置」是不可撤销的信息泄漏。
- */
+/** 公开配置只放页面渲染项，能否公开由 catalog 的 public 标记决定，不另写名单。 */
 export async function getPublicConfig(): Promise<PublicConfig> {
   const settings = await getSettings();
   return {
@@ -607,13 +513,13 @@ export async function getPublicConfig(): Promise<PublicConfig> {
     navMenu: settings.navMenu,
     logoUrl: settings.logoUrl,
     faviconUrl: settings.faviconUrl,
-    // 清洗放在出口而不是入口：库里存原始内容，将来放宽/收紧白名单时
-    // 不必回填历史数据，改这一行就生效。
+    // 清洗放在出口：库里存原始内容，放宽/收紧白名单时不必回填历史数据。
     footerHtml: sanitizeFooterHtml(settings.footerHtml),
     footerColumns: settings.footerColumns,
     footerSocial: settings.footerSocial,
     footerScope: settings.footerScope,
     footerCopyright: settings.footerCopyright,
+    railVisible: settings.railVisible,
     registrationMode: settings.registrationMode,
     registrationEnabled: settings.registrationEnabled,
     handleChangeEnabled: settings.handleChangeEnabled,
@@ -630,8 +536,7 @@ export async function getPublicConfig(): Promise<PublicConfig> {
     rewardMax: settings.rewardMax,
     passwordResetEnabled: settings.passwordResetEnabled,
     emailVerificationRequired: settings.emailVerificationRequired,
-    // 只暴露「配了哪个」，不暴露 client id / 端点 / scope。
-    // 登录页只需要知道画几个按钮、写什么字。
+    // 只暴露「配了哪个」，不暴露 client id、端点与 scope。
     oauthProviders: configuredOAuthProviders(settings),
   };
 }

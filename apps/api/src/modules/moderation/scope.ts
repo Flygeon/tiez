@@ -3,14 +3,7 @@ import type { SessionUser } from "../../lib/session.ts";
 import { isBoardModerator } from "../board/repo.ts";
 import { hasGrant } from "../admin/privileges-repo.ts";
 
-/**
- * 「这个人能不能管这个板块」。
- *
- * 三层：admin 与 role = moderator 是全站的（沿用改造前的语义，别人的维护者身份
- * 不会因为这次改动失效）；其余人看 board_moderators 里有没有自己那一行。
- *
- * 判定只看板块，不看主题/楼层本身——调用方负责先把 boardId 查出来。
- */
+/** 能否管该板块：admin 与 role=moderator 全站放行，其余查 board_moderators。 */
 export async function canModerateBoard(user: SessionUser, boardId: string): Promise<boolean> {
   // 勾了「站内维护」的人就是一个不绑板块的维护者，角色不再单独放行。
   if (await hasGrant(user.id, "moderate")) return true;

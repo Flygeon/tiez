@@ -22,28 +22,11 @@ import {
   writeAudit,
 } from "./repo.ts";
 
-/**
- * 治理业务逻辑。
- *
- * 一条贯穿全文件的规则：**每个改动了别人内容的动作都要写审计日志**。
- * 理由不是合规洁癖——被处置的人会来问「为什么我的帖子没了」，
- * 而一个没有记录的治理系统只能用「我记得」来回答。
- */
+/** 治理业务逻辑；凡改动他人内容的动作都必须写审计日志。 */
 
-/**
- * 判断一个错误是不是唯一约束冲突。
- *
- * 看 code 而不是解析 message：Postgres 的 23505 是稳定契约，
- * 错误文案会随语言与版本变。
- *
- * 注意 code 的位置：drizzle 把驱动错误包成 DrizzleQueryError，
- * 顶层的 code 是 undefined，真正的 23505 在 error.cause.code 上
- * （实测 keys = query,params,cause，cause 上有 code/constraint/detail）。
- * 只查顶层会让这个判断永远为假，重复举报照样 500。
- */
+/** 判断唯一约束冲突只看 code 23505；drizzle 把真 code 包在 error.cause 里。 */
 function isUniqueViolation(error: unknown): boolean {
-  // 顺着 cause 链一路找：drizzle 0.45 实测是 DrizzleQueryError -> DatabaseError
-  // 两层，但包装层数属于库的内部细节，递归找比写死两层稳。
+  // 递归找 cause 链：包装层数是库内部细节，写死两层会随升级失效。
   let current: unknown = error;
   for (let depth = 0; current !== null && current !== undefined && depth < 8; depth += 1) {
     if (typeof current === "object" && "code" in current) {
@@ -73,7 +56,7 @@ export interface ReportItem {
   reporter: { handle: string; displayName: string };
   handler: { handle: string } | null;
   post: { id: string; floor: number } | null;
-  thread: { id: string; title: string } | null;
+  thread: { id: string; number: number; title: string } | null;
 }
 
 export async function getReportQueue(
@@ -104,23 +87,17 @@ export async function getReportQueue(
       handler: row.handlerHandle ? { handle: row.handlerHandle } : null,
       post: row.postId && row.postFloor !== null ? { id: row.postId, floor: row.postFloor } : null,
       thread:
-        row.threadId && row.threadTitle
-          ? { id: row.threadId, title: row.threadTitle }
-          : row.postId && row.threadTitle
-            ? { id: "", title: row.threadTitle }
+        row.threadId && row.threadTitle && row.threadNumber !== null
+          ? { id: row.threadId, number: row.threadNumber, title: row.threadTitle }
+          : row.postId && row.threadTitle && row.threadNumber !== null
+            ? { id: "", number: row.threadNumber, title: row.threadTitle }
             : null,
     })),
     nextCursor: nextCursor ? encodeCursor(nextCursor) : null,
   };
 }
 
-/**
- * 举报理由的固定词表。
- *
- * 不做自由文本：队列里一屏要扫过十几条理由，「垃圾广告」「辱骂攻击」
- * 这种固定词才能一眼分流；自由文本会出现「广告」「打广告」「发广告」三种写法，
- * 想统计「这类问题有多少」时一条都对不上。真正要补充的话在 `detail` 里写。
- */
+/** 举报理由用固定词表以便分诊统计，补充说明写 detail。 */
 export const REPORT_REASONS = ["垃圾广告", "辱骂攻击", "离题内容", "其它"] as const;
 
 export type ReportReason = (typeof REPORT_REASONS)[number];
@@ -133,8 +110,7 @@ export async function createReport(
   const postId = input.postId ?? null;
   const threadId = input.threadId ?? null;
 
-  // 至少给一个目标。两个都不给等于一个无法处置的举报，
-  // 队列里会永远挂着一条点不开的记录。
+  // 至少给一个目标，否则队列里会挂着一条无法处置的举报。
   if (!postId && !threadId) {
     throw validationFailed("举报必须指向一个楼层或一个主题");
   }
@@ -143,10 +119,7 @@ export async function createReport(
     throw validationFailed("举报理由不在可选范围内");
   }
 
-  /**
-   * 举报自己的内容没有意义：自己本来就能编辑、删除自己的楼层。
-   * 放进去只在队列里加一条噪音，而维护者要花时间去判断它是不是误操作。
-   */
+  /** 举报自己的内容只会给队列加噪音。 */
   if (postId) {
     const post = await findPostState(postId);
     if (!post) throw notFound("被举报的楼层不存在");
@@ -163,13 +136,7 @@ export async function createReport(
     }
   }
 
-  /**
-   * 重复举报不是服务器故障。
-   *
-   * 库里那条唯一索引（reports_open_unique_idx）会拦住同一目标上的第二条
-   * open 举报，报出来是一条 23505。把它翻成 409 + 人话，用户才知道
-   * 「你已经举报过了」而不是「服务器出错了」。
-   */
+  /** 重复 open 举报撞唯一索引报 23505，翻成 409 而不是服务器故障。 */
   let id: string;
   try {
     id = await insertReport({
@@ -299,27 +266,13 @@ export async function changeUserSuspension(
   return { status: next };
 }
 
-/**
- * 删除账号。
- *
- * 两种删除，由数据本身决定用哪种，而不是让调用方选：
- *
- *   - **从未留下痕迹**（没有主题、楼层、审计记录）→ 物理删除。
- *     这类账号通常是误注册或测试号，留着只是噪音。
- *   - **有任何痕迹** → 软删除。
- *     这里没有第二种可能：审计表禁止 UPDATE/DELETE，外键是 restrict，
- *     物理删除会被数据库直接拒绝（实测报「audit_logs 只允许插入」）。
- *
- * 让「有没有痕迹」决定行为，而不是给调用方一个 hard: true 的开关 ——
- * 开关会被误用，而数据是判断的唯一可靠依据。
- */
+/** 删除账号：无任何痕迹则物理删除，有痕迹只能软删除，由数据决定而非调用方开关。 */
 export async function deleteUserAccount(
   actor: SessionUser,
   targetUserId: string,
   ip: string | null,
 ): Promise<{ mode: "hard" | "soft"; handle: string }> {
-  // 删除是站点所有者动作：维护者能禁言，被授予 admin:users 的成员能管人，
-  // 但抹掉一个账号不可逆，仍然只认管理员这个身份。
+  // 删除账号不可逆，只认管理员身份，不认 admin:users 权限。
   if (actor.role !== "admin") throw forbidden("只有管理员可以删除账号");
 
   const target = await findUserStatus(targetUserId);
@@ -331,8 +284,7 @@ export async function deleteUserAccount(
   }
 
   const trail = await countAuditTrail(targetUserId);
-  // 尚未软删除、且没有任何审计痕迹的账号才走物理删除。
-  // 已软删除的账号可能仍被审计引用，统一走软删除路径避免外键错误。
+  // 已软删除的账号可能仍被审计引用，统一走软删除避免外键错误。
   const mode = trail === 0 && target.status !== "deleted" ? "hard" : "soft";
 
   if (mode === "hard") {
@@ -367,14 +319,19 @@ export interface AuditItem {
 
 export async function getAuditLog(
   user: SessionUser,
-  params: { cursor?: string; limit?: string },
+  params: { cursor?: string; limit?: string; actor?: string; action?: string },
 ): Promise<{ logs: AuditItem[]; nextCursor: string | null }> {
   await assertModerator(user);
   const limit = clampLimit(params.limit);
   let after: { key: string; id: string } | undefined;
   if (params.cursor) after = decodeCursor(params.cursor);
 
-  const { rows, nextCursor } = await listAudit({ after, limit });
+  const { rows, nextCursor } = await listAudit({
+    after,
+    limit,
+    actor: params.actor?.trim().replace(/^@/, "") || undefined,
+    action: params.action?.trim() || undefined,
+  });
   return {
     logs: rows.map((row) => ({
       id: row.id,

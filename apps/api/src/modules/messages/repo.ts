@@ -2,13 +2,7 @@ import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "../../db/client.ts";
 import { directMessages, userBlocks, users } from "../../db/schema.ts";
 
-/**
- * 私信与屏蔽的数据层。
- *
- * 没有会话表：会话只是一条查询（每个对端取最后一条消息），
- * 存下来就要在每次发信时同步它的「最后一条指向哪」，而多出来的一致性问题
- * 换不来任何查询收益 —— 这条查询走 direct_messages 的两张索引。
- */
+/** 私信与屏蔽数据层；无会话表，会话由「每个对端取最后一条」实时查询得出。 */
 
 export interface ConversationRow {
   peerId: string;
@@ -28,16 +22,9 @@ export interface MessageRow {
   createdAt: Date;
 }
 
-/**
- * 会话列表。
- *
- * 先用 distinct on 取每个对端的最后一条，再单独统计未读 ——
- * 两件事合成一条 SQL 会让「未读」必须按对端分组两次，反而更难读。
- * 对端用一个表达式折叠：我发出的看收件人，别人发来的看发件人。
- */
+/** 会话列表：先 distinct on 取每个对端最后一条，再单独统计未读。 */
 export async function listConversations(userId: string): Promise<ConversationRow[]> {
-  // distinct on 只能写成原生 SQL：drizzle 的 PG 构造器只支持普通 distinct。
-  // 这里必须按「对端」去重并取每个对端的最新一条，普通 distinct 做不到。
+  // distinct on 只能写原生 SQL，drizzle 的 PG 构造器只支持普通 distinct。
   const lastResult = await db.execute(sql`
     with mine as (
       select id, sender_id, recipient_id, body, created_at,
@@ -83,8 +70,7 @@ export async function listConversations(userId: string): Promise<ConversationRow
         handle: peer.handle,
         displayName: peer.displayName,
         lastBody: row.body,
-        // 原生 SQL 出来的 timestamptz 是字符串（drizzle 的 execute 不做行映射），
-        // 这里统一转成 Date，服务层只按 Date 处理。
+        // 原生 SQL 出来的 timestamptz 是字符串，统一转 Date 再交给服务层。
         lastAt: new Date(row.created_at),
         lastMine: row.sender_id === userId,
         unread: unreadByPeer.get(row.peer_id) ?? 0,
@@ -94,12 +80,7 @@ export async function listConversations(userId: string): Promise<ConversationRow
     .sort((a, b) => b.lastAt.getTime() - a.lastAt.getTime());
 }
 
-/**
- * 一对一的私信记录，按时间正序返回。
- *
- * 取最近 limit 条再翻转：私信是对话，先从最新往上翻是对的；
- * 直接 asc + limit 会把最早的一百条拿来当「最近」显示。
- */
+/** 一对一私信按时间正序；取最近 limit 条再翻转，避免把最早记录当最近。 */
 export async function listMessages(
   userId: string,
   peerId: string,

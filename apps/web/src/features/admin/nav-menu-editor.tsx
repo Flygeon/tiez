@@ -28,15 +28,7 @@ import {
 import { useAdminSettings, useUpdateSettings } from "@/features/search/queries";
 import { useBoards } from "@/features/threads/queries";
 
-/**
- * 站点顶栏导航菜单编辑器。
- *
- * 菜单是站点级的（所有用户看到同一套），支持两级：顶级项 + 可选子项。
- * 数据来源三选一：内置页面、现有板块、自定义名称 + 站内/外链地址。
- * 编辑结果以 JSON 写进 site.navMenu，由 shell 读取渲染。
- *
- * 所有控件都来自设计系统；不写原生 button/input，不写裸色值与任意值。
- */
+/** 菜单是站点级两级结构，存 site.navMenu；数据来源三选一：内置页面、板块、自定义 */
 
 const NAV_KEY = "site.navMenu";
 
@@ -188,8 +180,7 @@ export function NavMenuEditor() {
   const [saved, setSaved] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
 
-  // 设置值理论上已是 JSON 文本；万一是已解析的对象，也照样还原成文本再解析，
-  // 不因为形态差异把用户存好的菜单显示成空。
+  // 设置值理论上已是 JSON 文本，万一是对象也先转回文本再解析，不把存好的菜单显示成空
   const rawMenu = settings.data?.settings[NAV_KEY];
   const storedMenu = typeof rawMenu === "string" ? rawMenu : rawMenu === undefined ? "[]" : JSON.stringify(rawMenu);
   const active = items ?? parseNavMenu(storedMenu);

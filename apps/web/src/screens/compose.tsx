@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Banner,
   Button,
@@ -10,7 +10,6 @@ import {
   FieldError,
   FieldLabel,
   Input,
-  RichTextEditor,
   Select,
   SelectContent,
   SelectItem,
@@ -22,7 +21,9 @@ import { useLocation } from "preact-iso";
 import { useMutation, useQueryClient } from "@tanstack/preact-query";
 import { X } from "lucide-react";
 import { apiSend, apiUpload, ApiError } from "@/lib/api";
-import { useBoards } from "@/features/threads/queries";
+import { useDraft } from "@/lib/use-draft";
+import { MarkdownEditor } from "@/features/markdown/markdown-editor";
+import { useBoards, useTagSuggestions } from "@/features/threads/queries";
 import { useSession } from "@/features/auth/session";
 import type {
   CreatedThreadResponse,
@@ -30,17 +31,6 @@ import type {
   ThreadKind,
   UploadedImage,
 } from "@/lib/types";
-
-/**
- * 发新帖。
- *
- * 正文用设计系统的 RichTextEditor —— 它内部已经渲染了工具栏，
- * 外面不能再套一个 EditorToolbar（那个组件的 editor 参数是必填的，
- * 只有编辑器实例自己知道该传给谁）。
- *
- * 标签输入是「一个输入框 + 回车成块」，不是逗号分隔的一行文本：
- * 后者需要用户记住分隔符，而且中文输入法里打逗号可能变成全角。
- */
 
 const MAX_TAGS = 4;
 
@@ -53,6 +43,7 @@ const KIND_LABELS: Record<ThreadKind, string> = {
   question: "提问",
   announcement: "公告",
   poll: "投票",
+  lottery: "抽奖",
 };
 
 /** 投票结果的可见范围，与后端 POLL_VISIBILITIES 一一对应。 */
@@ -62,20 +53,9 @@ const POLL_VISIBILITY_LABELS: Record<PollVisibility, string> = {
   author_only: "仅发帖人可见",
 };
 
-const SUGGESTED_TAGS = [
-  "状态管理",
-  "数据库",
-  "设计系统",
-  "工具链",
-  "性能",
-  "重构",
-  "类型系统",
-  "部署",
-];
-
 export function ComposeScreen() {
   const { user, isPending } = useSession();
-  const { route } = useLocation();
+  const { route, query } = useLocation();
   const queryClient = useQueryClient();
   const boards = useBoards();
 
@@ -83,35 +63,43 @@ export function ComposeScreen() {
   const [kind, setKind] = useState<ThreadKind>("discussion");
   const [pollOptions, setPollOptions] = useState<string[]>(["", ""]);
   const [pollVisibility, setPollVisibility] = useState<PollVisibility>("public");
-  const [title, setTitle] = useState("");
-  const [bodyHtml, setBodyHtml] = useState("");
+  const [minTrustLevel, setMinTrustLevel] = useState(0);
+  const [lotteryPrize, setLotteryPrize] = useState("");
+  const [lotteryWinnerCount, setLotteryWinnerCount] = useState("1");
+  const [title, setTitle, clearTitleDraft] = useDraft("compose:title");
+  const [bodyMd, setBodyMd, clearBodyDraft] = useDraft("compose:body");
   const [tagDraft, setTagDraft] = useState("");
   const [tags, setTags] = useState<string[]>([]);
+
+  /** 候选来自后端检索：输入什么就去找站点上已有的标签，点一下填进已选区。 */
+  const tagSuggestions = useTagSuggestions(tagDraft);
+  const tagMatches = (tagSuggestions.data ?? []).filter(
+    (tag) => !tags.some((item) => item.toLowerCase() === tag.name.toLowerCase()),
+  );
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
 
-  /**
-   * 必须是稳定引用。
-   *
-   * RichTextEditor 的 onReady 放在 useEffect([editor, onReady]) 里，
-   * 内联箭头函数每次渲染都是新值 → effect 每次都重跑 →
-   * 每渲染一次就多注册一个 update 监听器，打十个字就有十个回调。
-   */
-  const handleReady = useCallback((editor: { getHTML: () => string; on: (event: "update", cb: () => void) => void }) => {
-    editor.on("update", () => {
-      setBodyHtml(editor.getHTML());
-    });
-  }, []);
+  /** ?board= 只在板块列表到达后套用一次；对不上就让占位符提示，不默认选第一个 */
+  const boardParam = typeof query?.board === "string" ? query.board : "";
+  const boardParamApplied = useRef(false);
+  useEffect(() => {
+    if (boardParamApplied.current || !boardParam) return;
+    const match = boards.data?.find((board) => board.slug === boardParam);
+    if (!match) return;
+    boardParamApplied.current = true;
+    setBoardId(match.id);
+  }, [boardParam, boards.data]);
 
   const create = useMutation<CreatedThreadResponse, unknown, void>({
     mutationFn: () =>
       apiSend<CreatedThreadResponse>("POST", "/api/threads", {
         boardId,
         title,
-        bodyHtml,
+        bodyMd,
         tags,
         kind,
+        minTrustLevel,
         // 只有投票帖才带选项：别的类型带上会被 schema 拒绝（而不是被静默忽略）。
         ...(kind === "poll"
           ? {
@@ -119,13 +107,20 @@ export function ComposeScreen() {
               pollVisibility,
             }
           : {}),
+        ...(kind === "lottery"
+          ? {
+              lotteryPrize: lotteryPrize.trim(),
+              lotteryWinnerCount: Number(lotteryWinnerCount) || 1,
+            }
+          : {}),
       }),
     onSuccess: (created) => {
-      // 新主题会改变列表、板块计数和这个板块的第一页。
-      // 不 await —— 用户应该立刻看到自己刚发的帖子，而不是等失效跑完。
+      clearTitleDraft();
+      clearBodyDraft();
+      // 不 await 失效：用户应该立刻看到自己刚发的帖子
       void queryClient.invalidateQueries({ queryKey: ["threads"] });
       void queryClient.invalidateQueries({ queryKey: ["boards"] });
-      route(`/t/${created.threadId}`);
+      route(`/t/${created.threadNumber}`);
     },
     onError: (error) => {
       if (error instanceof ApiError) {
@@ -143,12 +138,7 @@ export function ComposeScreen() {
     },
   });
 
-  /**
-   * 插图。
-   *
-   * 上传成功后返回站内地址，编辑器自己把它插进正文。
-   * 失败时把话写在表单错误里 —— 工具栏在编辑器内部，没地方显示服务端的原话。
-   */
+  /** 插图失败写进表单错误：工具栏在编辑器内部，没地方显示服务端的原话 */
   const uploadImage = useCallback(async (file: File) => {
     try {
       const uploaded = await apiUpload<UploadedImage>("/api/uploads", file);
@@ -256,6 +246,54 @@ export function ComposeScreen() {
               </Select>
               {fieldErrors.kind ? <FieldError>{fieldErrors.kind}</FieldError> : null}
             </Field>
+
+            {kind === "lottery" ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="lotteryPrize">奖品名称</FieldLabel>
+                  <Input
+                    id="lotteryPrize"
+                    name="lotteryPrize"
+                    value={lotteryPrize}
+                    placeholder="例如：月卡 / 周边礼品"
+                    onInput={(event) => setLotteryPrize((event.target as HTMLInputElement).value)}
+                  />
+                  {fieldErrors.lotteryPrize ? <FieldError>{fieldErrors.lotteryPrize}</FieldError> : null}
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="lotteryWinnerCount">中奖人数</FieldLabel>
+                  <Input
+                    id="lotteryWinnerCount"
+                    name="lotteryWinnerCount"
+                    type="number"
+                    value={lotteryWinnerCount}
+                    onInput={(event) => setLotteryWinnerCount((event.target as HTMLInputElement).value)}
+                  />
+                </Field>
+              </div>
+            ) : null}
+
+            {(user.trustLevel ?? 0) > 0 ? (
+              <Field>
+                <FieldLabel htmlFor="minTrustLevel">阅读门槛</FieldLabel>
+                <Select
+                  value={String(minTrustLevel)}
+                  onValueChange={(value) => setMinTrustLevel(Number(value) || 0)}
+                >
+                  <SelectTrigger id="minTrustLevel" aria-label="阅读门槛">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="0">不限制</SelectItem>
+                    {Array.from({ length: user.trustLevel }, (_, i) => i + 1).map((lv) => (
+                      <SelectItem key={lv} value={String(lv)}>
+                        信任等级 Lv {lv} 及以上
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+            ) : null}
 
             <Field>
               <FieldLabel htmlFor="title">标题</FieldLabel>
@@ -369,45 +407,42 @@ export function ComposeScreen() {
                   }
                 }}
               />
-              <div className="mt-1 flex flex-wrap items-center gap-1">
-                {SUGGESTED_TAGS.filter(
-                  (tag) => !tags.some((item) => item.toLowerCase() === tag.toLowerCase()),
-                )
-                  .slice(0, 5)
-                  .map((tag) => (
+              {tags.length < MAX_TAGS && tagMatches.length > 0 ? (
+                <div className="mt-1 flex flex-wrap items-center gap-1">
+                  {tagMatches.map((tag) => (
                     <Button
-                      key={tag}
+                      key={tag.slug}
                       type="button"
                       variant="ghost"
                       size="xs"
-                      onClick={() => addTag(tag)}
+                      onClick={() => addTag(tag.name)}
                     >
-                      {tag}
+                      {tag.name}
                     </Button>
                   ))}
-              </div>
+                </div>
+              ) : null}
             </Field>
 
             <Field>
               <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                 正文
               </span>
-              <RichTextEditor
-                placeholder="把背景、你试过什么、卡在哪里写清楚"
+              <MarkdownEditor
+                value={bodyMd}
+                onValueChange={setBodyMd}
+                rows={14}
+                id="bodyMd"
+                name="bodyMd"
                 ariaLabel="正文"
-                content={bodyHtml}
+                placeholder="把背景、你试过什么、卡在哪里写清楚；支持 Markdown"
                 className="mt-1"
-                onReady={handleReady}
-                onImageUpload={uploadImage}
+                uploadImage={uploadImage}
               />
-              {fieldErrors.bodyHtml ? <FieldError>{fieldErrors.bodyHtml}</FieldError> : null}
+              {fieldErrors.bodyMd ? <FieldError>{fieldErrors.bodyMd}</FieldError> : null}
             </Field>
 
-            {/*
-              操作条吸底：编辑器固定 26rem 高，加上标题、板块、标签之后整张表单
-              会超出视口 100 多像素，发布按钮落到可视区外。滚动才能点到「发布」
-              是很常见的挫败点，而这一屏唯一必须点到的就是它。
-            */}
+            {/* 操作条吸底：表单会超出视口，发布按钮必须不用滚动就能点到 */}
             <div className="sticky bottom-0 -mx-4 flex items-center gap-2 border-t border-border bg-card px-4 py-3">
               <Button
                 type="button"
@@ -422,7 +457,7 @@ export function ComposeScreen() {
                 variant="primary"
                 size="sm"
                 className="ml-auto"
-                disabled={create.isPending || bodyHtml.trim().length === 0}
+                disabled={create.isPending || bodyMd.trim().length === 0}
               >
                 {create.isPending ? <Spinner className="size-4" /> : null}
                 发布

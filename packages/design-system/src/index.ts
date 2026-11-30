@@ -1,20 +1,8 @@
-/**
- * Flygeon Design System (FDS)
- *
- * Single entry point for brand tokens, primitives, patterns and the editor shell.
- * Styles ship separately: import "@flygeon/design-system/styles.css".
- *
- * The component tree mirrors the docs taxonomy, so a section in the catalogue
- * maps to exactly one directory here:
- *   primitives/    form, action and selection atoms
- *   feedback/      transient and status surfaces (popovers, dialogs, toasts)
- *   data-display/  structured content (cards, tables, tabs, separators)
- *   patterns/      composed product surfaces (article card, app shell)
- *   editor/        the rich-text editor and its toolbar
- */
+/** 单一入口：品牌 token、组件与编辑器；样式单独引 styles.css，目录与文档分类一一对应 */
 
 /* ---------- Utilities ---------- */
 export { cn } from "./lib/utils";
+export { trackPointerOrigin } from "./lib/motion";
 
 /* ---------- Primitives ---------- */
 export { Button, buttonVariants, type ButtonProps } from "./components/primitives/button";
@@ -75,7 +63,6 @@ export {
   type MentionSuggestionItemProps,
   type MentionSuggestionListProps,
 } from "./components/primitives/mention";
-export { WikiLink, type WikiLinkProps } from "./components/primitives/wiki-link";
 export {
   InfiniteScroll,
   type InfiniteScrollProps,
@@ -147,6 +134,11 @@ export {
   type BreadcrumbSeparatorProps,
 } from "./components/data-display/breadcrumb";
 export { Pagination, type PaginationProps } from "./components/data-display/pagination";
+export {
+  LineChart,
+  type LineChartPoint,
+  type LineChartProps,
+} from "./components/data-display/line-chart";
 export {
   RelativeTime,
   type RelativeTimeProps,

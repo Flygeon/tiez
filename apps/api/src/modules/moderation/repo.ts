@@ -2,12 +2,7 @@ import { and, desc, eq, lt, or, sql, type SQL } from "drizzle-orm";
 import { db } from "../../db/client.ts";
 import { auditLogs, notifications, posts, reports, threads, users } from "../../db/schema.ts";
 
-/**
- * 治理的数据层：举报、处置、审计。
- *
- * 三张表的关系是单向的：处置动作写审计（只插不改），
- * 处置结果回告举报人（写通知），举报本身只改 status 不删行。
- */
+/** 治理数据层：处置写审计、结果回告举报人、举报只改 status 不删行。 */
 
 export interface ReportRow {
   id: string;
@@ -24,6 +19,7 @@ export interface ReportRow {
   postFloor: number | null;
   threadId: string | null;
   threadTitle: string | null;
+  threadNumber: number | null;
 }
 
 export async function listReports(options: {
@@ -55,6 +51,7 @@ export async function listReports(options: {
       postFloor: sql<number | null>`(select floor from posts where posts.id = ${reports.postId})`,
       threadId: reports.threadId,
       threadTitle: sql<string | null>`(select title from threads where threads.id = coalesce(${reports.threadId}, (select thread_id from posts where posts.id = ${reports.postId})))`,
+      threadNumber: sql<number | null>`(select number from threads where threads.id = coalesce(${reports.threadId}, (select thread_id from posts where posts.id = ${reports.postId})))`,
     })
     .from(reports)
     .innerJoin(users, eq(reports.reporterId, users.id))
@@ -144,13 +141,7 @@ export async function findPostState(postId: string): Promise<{
   return rows[0] ?? null;
 }
 
-/**
- * 主题的作者与状态。
- *
- * 举报的两种目标（楼层、主题）要分开查：楼层有 `thread_id` 反查主题，
- * 而直接举报主题时手上只有主题 id。只做一层的作者检查会让「举报自己的主题」
- * 溜过去 —— 自己举报自己不会带来任何处置，只会在队列里留一条噪音。
- */
+/** 主题作者与状态；楼层经 thread_id 反查，直接举报主题时只有主题 id。 */
 export async function findThreadAuthor(
   threadId: string,
 ): Promise<{ authorId: string } | null> {
@@ -169,18 +160,7 @@ export async function setUserStatus(
   await db.update(users).set({ status }).where(eq(users.id, userId));
 }
 
-/**
- * 软删除账号：状态置 deleted，并把唯一键腾出来。
- *
- * **为什么不做物理删除**：audit_logs 有触发器禁止 UPDATE/DELETE，而
- * actor_id 外键是 restrict —— 有审计记录的账号在数据库层面根本删不掉
- * （实测报「audit_logs 只允许插入，不允许 UPDATE 操作」）。
- * 这不是限制，是审计该有的样子：谁做过什么必须留痕。
- *
- * 腾唯一键是必须的：handle 与 email 上都有唯一索引，不腾的话
- * 这个人重新注册会用不了原来的用户名 —— 而那通常是用户自己的名字。
- * 腾开的方式是加后缀，同时保留可读性（张伟_del_1731... 仍看得出是谁）。
- */
+/** 软删除账号：状态置 deleted 并腾出唯一键，物理删除不可用因审计与 restrict 外键。 */
 export async function softDeleteUser(userId: string): Promise<void> {
   await db.execute(sql`
     update users
@@ -191,17 +171,7 @@ export async function softDeleteUser(userId: string): Promise<void> {
   `);
 }
 
-/**
- * 这个账号在审计表里留下过多少条记录。决定能否物理删除。
- *
- * **两个方向都要算**：
- *   - actor_id = 他做过什么
- *   - target_id = 别人对他做过什么（被禁言、被改角色、被举报…）
- *
- * 只查 actor_id 是不够的 —— 一个从没操作过任何东西、但被改过角色的账号，
- * 按前者算是「无痕迹」，物理删除会让那条「谁改了他的角色」的审计
- * 失去指向。这个漏洞是单测抓出来的。
- */
+/** 审计痕迹数要同时算 actor_id 与 target_id，只看前者会让被改角色的账号漏判。 */
 export async function countAuditTrail(userId: string): Promise<number> {
   const [row] = await db
     .select({ count: sql<number>`count(*)::int` })
@@ -212,12 +182,7 @@ export async function countAuditTrail(userId: string): Promise<number> {
   return row?.count ?? 0;
 }
 
-/**
- * 物理删除账号。仅供**从未留下过任何痕迹**的账号使用。
- *
- * 调用方必须先确认 countAuditTrail 为 0，否则外键会直接拒绝 ——
- * 这里不做兜底，让失败显式发生，而不是被悄悄转成软删除。
- */
+/** 物理删除账号：调用方须先确认 countAuditTrail 为 0，否则外键会直接拒绝。 */
 export async function hardDeleteUser(userId: string): Promise<void> {
   await db.transaction(async (tx) => {
     // 内容先清：posts.author_id 与 threads.author_id 都是 restrict。
@@ -226,7 +191,6 @@ export async function hardDeleteUser(userId: string): Promise<void> {
     await tx.execute(sql`delete from reactions where user_id = ${userId}`);
     await tx.execute(sql`delete from subscriptions where user_id = ${userId}`);
     await tx.execute(sql`delete from notifications where user_id = ${userId}`);
-    await tx.execute(sql`delete from entries where created_by = ${userId}`);
     await tx.delete(users).where(eq(users.id, userId));
   });
 }
@@ -279,8 +243,16 @@ export interface AuditRow {
 export async function listAudit(options: {
   after?: { key: string; id: string };
   limit: number;
+  /** 操作者 handle，大小写不敏感精确匹配 */
+  actor?: string;
+  /** 动作名包含该串，如 post / user.suspend */
+  action?: string;
 }): Promise<{ rows: AuditRow[]; nextCursor: { key: string; id: string } | null }> {
   const conditions: SQL[] = [];
+  if (options.actor) conditions.push(sql`lower(${users.handle}) = lower(${options.actor})`);
+  if (options.action) {
+    conditions.push(sql`${auditLogs.action} ilike ${"%" + options.action.replace(/[%_\\]/g, "\\$&") + "%"}`);
+  }
   if (options.after) {
     const cursorTime = new Date(options.after.key);
     const cursorId = Number(options.after.id);

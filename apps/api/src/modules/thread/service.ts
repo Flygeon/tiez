@@ -1,12 +1,18 @@
+import { eq } from "drizzle-orm";
+import type { ThreadListItem, ThreadPickResponse } from "@tiez/shared";
+import { db } from "../../db/client.ts";
+import { userBlocks } from "../../db/schema.ts";
 import { clampLimit, decodeCursor, encodeCursor } from "../../lib/cursor.ts";
 import { tokenizeForSearch } from "../../lib/tokens.ts";
-import { forbidden, notFound, validationFailed } from "../../lib/errors.ts";
+import { forbidden, notFound, unauthorized, validationFailed } from "../../lib/errors.ts";
 import { writeAudit } from "../moderation/repo.ts";
 import { assertCanModerateBoard, canModerateBoard } from "../moderation/scope.ts";
+import { isThreadBookmarked } from "../bookmark/routes.ts";
 import type { SessionUser } from "../../lib/session.ts";
 import { capabilitiesOf } from "../auth/service.ts";
 import { listGrants } from "../admin/privileges-repo.ts";
 import { getPoll, type PollPayload } from "../poll/service.ts";
+import { getLotteryPayload, type LotteryPayload } from "../lottery/routes.ts";
 import { summarizeReactions } from "../reaction/repo.ts";
 import { listRewardsForPosts } from "../currency/repo.ts";
 import {
@@ -14,10 +20,14 @@ import {
   findThreadForEdit,
   listPostsByThread,
   listTagsForThreads,
+  listLastPostersForThreads,
   findThreadManageState,
+  listHotThreads,
+  listRelatedThreads,
   listThreads,
   replaceThreadTags,
   softDeleteThread,
+  updateThreadBoard,
   updateThreadManageState,
   updateThreadTitle,
   type ThreadListRow,
@@ -25,32 +35,17 @@ import {
   type ThreadSort,
 } from "./repo.ts";
 
-export interface ThreadListItem {
-  id: string;
-  title: string;
-  status: "open" | "locked" | "archived";
-  /** 讨论 / 提问 / 公告 / 投票。 */
-  kind: "discussion" | "question" | "announcement" | "poll";
-  isPinned: boolean;
-  isFeatured: boolean;
-  isSolved: boolean;
-  /**
-   * 被采纳楼层的 id。isSolved 是它的派生结果（非 null 即已解决），
-   * 两个都给：只要布尔值的地方不必知道楼层，要标出最佳答案的地方必须有 id。
-   */
-  solvedPostId: string | null;
-  postCount: number;
-  viewCount: number;
-  lastPostedAt: string;
-  createdAt: string;
-  board: { slug: string; name: string };
-  author: { handle: string; displayName: string; avatarUrl: string | null; title: string | null };
-  tags: Array<{ slug: string; name: string }>;
-}
+/** 列表项形状与前端共用一份定义（packages/shared），改字段两边一起编译不过 */
+export type { ThreadListItem } from "@tiez/shared";
 
-function toListItem(row: ThreadListRow, tagRows: Array<{ slug: string; name: string }>): ThreadListItem {
+function toListItem(
+  row: ThreadListRow,
+  tagRows: Array<{ slug: string; name: string }>,
+  lastPosterName: string | null = null,
+): ThreadListItem {
   return {
     id: row.id,
+    number: row.number,
     title: row.title,
     status: row.status,
     kind: row.kind,
@@ -60,8 +55,7 @@ function toListItem(row: ThreadListRow, tagRows: Array<{ slug: string; name: str
     solvedPostId: row.solvedPostId,
     postCount: row.postCount,
     viewCount: row.viewCount,
-    // 时间统一转成 ISO 8601 UTC 字符串。直接返回 Date 对象会被 JSON.stringify
-    // 序列化成同样的格式，但那依赖调用方恰好没改序列化器——显式转一次更稳。
+    // 时间统一转成 ISO 8601 UTC 字符串，避免依赖调用方的序列化器。
     lastPostedAt: row.lastPostedAt.toISOString(),
     createdAt: row.createdAt.toISOString(),
     board: { slug: row.boardSlug, name: row.boardName },
@@ -69,10 +63,41 @@ function toListItem(row: ThreadListRow, tagRows: Array<{ slug: string; name: str
       handle: row.authorHandle,
       displayName: row.authorDisplayName,
       avatarUrl: row.authorAvatarUrl,
-      title: row.authorTitle,
     },
     tags: tagRows.map((tag) => ({ slug: tag.slug, name: tag.name })),
+    lastPosterName,
+    maxFloor: row.maxFloor,
+    highlighted: row.highlighted,
+    readFloor: row.readFloor,
   };
+}
+
+/** 批量补标签与末位回复人，列表、热门、相关主题共用 */
+async function decorateRows(rows: ThreadListRow[]): Promise<ThreadListItem[]> {
+  const threadIds = rows.map((row) => row.id);
+  if (threadIds.length === 0) return [];
+  const [tagRows, lastPosters] = await Promise.all([
+    listTagsForThreads(threadIds),
+    listLastPostersForThreads(threadIds),
+  ]);
+  const tagsByThread = new Map<string, Array<{ slug: string; name: string }>>();
+  for (const tag of tagRows) {
+    const bucket = tagsByThread.get(tag.threadId);
+    if (bucket) bucket.push({ slug: tag.slug, name: tag.name });
+    else tagsByThread.set(tag.threadId, [{ slug: tag.slug, name: tag.name }]);
+  }
+  const lastPosterByThread = new Map(lastPosters.map((poster) => [poster.threadId, poster.displayName]));
+  return rows.map((row) =>
+    toListItem(row, tagsByThread.get(row.id) ?? [], lastPosterByThread.get(row.id) ?? null),
+  );
+}
+
+export async function getHotThreads(viewerId: string | null): Promise<ThreadPickResponse> {
+  return { threads: await decorateRows(await listHotThreads(20, viewerId ?? undefined)) };
+}
+
+export async function getRelatedThreads(threadId: string): Promise<ThreadPickResponse> {
+  return { threads: await decorateRows(await listRelatedThreads(threadId, 5)) };
 }
 
 const VALID_SORTS: ThreadSort[] = ["recent", "newest", "most_replied"];
@@ -85,21 +110,22 @@ function parseSort(raw: string | undefined): ThreadSort {
 
 export interface ThreadListQuery {
   board?: string;
+  /** 标签 slug。给了就只列挂了该标签的主题。 */
+  tag?: string;
   sort?: string;
   filter?: string;
   cursor?: string;
   limit?: string;
 }
 
-export async function getThreads(query: ThreadListQuery): Promise<{
+export async function getThreads(query: ThreadListQuery, viewerId: string | null = null): Promise<{
   threads: ThreadListItem[];
   nextCursor: string | null;
 }> {
   const sort = parseSort(query.sort);
   const limit = clampLimit(query.limit);
 
-  // cursor 里必须记着「这是哪个排序的游标」。切换排序后继续用旧游标，
-  // 断点字段的类型都对不上（时间戳 vs 回复数），必须拒绝而不是猜。
+  // cursor 必须记录排序键：切换排序后旧游标字段类型对不上，须拒绝。
   let after: { key: string; id: string } | undefined;
   if (query.cursor) {
     after = decodeCursor(query.cursor);
@@ -107,48 +133,58 @@ export async function getThreads(query: ThreadListQuery): Promise<{
 
   const featuredOnly = query.filter === "featured";
   const solvedOnly = query.filter === "solved";
-  if (query.filter && !featuredOnly && !solvedOnly && query.filter !== "all") {
-    throw validationFailed("筛选条件只能是 all / featured / solved");
+  const followingOnly = query.filter === "following";
+  if (query.filter && !featuredOnly && !solvedOnly && !followingOnly && query.filter !== "all") {
+    throw validationFailed("筛选条件只能是 all / featured / solved / following");
   }
+  // 「关注」是「我的」视角，没有登录身份就没有可筛的对象
+  if (followingOnly && !viewerId) throw unauthorized();
 
   const { rows, nextCursor } = await listThreads({
     boardSlug: query.board,
+    // 空串等同于没给（前端标签页外会带空参数），按空标签过滤会查不到。
+    tagSlug: query.tag?.trim() || undefined,
     sort,
     featuredOnly,
     solvedOnly,
+    followedBy: followingOnly && viewerId ? viewerId : undefined,
+    viewerId: viewerId ?? undefined,
     after,
     limit,
   });
 
-  const tagRows = await listTagsForThreads(rows.map((row) => row.id));
-  const tagsByThread = new Map<string, Array<{ slug: string; name: string }>>();
-  for (const tag of tagRows) {
-    const bucket = tagsByThread.get(tag.threadId);
-    if (bucket) bucket.push({ slug: tag.slug, name: tag.name });
-    else tagsByThread.set(tag.threadId, [{ slug: tag.slug, name: tag.name }]);
-  }
-
   return {
-    threads: rows.map((row) => toListItem(row, tagsByThread.get(row.id) ?? [])),
+    threads: await decorateRows(rows),
     nextCursor: nextCursor ? encodeCursor(nextCursor) : null,
   };
 }
 
+export type ThreadPostItem = ThreadDetail["posts"][number];
+
+export interface ThreadPostsPage {
+  posts: ThreadPostItem[];
+  hasMorePosts: boolean;
+  nextPostCursor: number | null;
+}
+
 export interface ThreadDetail {
   thread: ThreadListItem;
-  /**
-   * 当前登录者在这个板块里的维护权。
-   *
-   * 不能只按角色算：板块版主（board_moderators 里有一行的人）角色仍是 member。
-   * 前端据此决定显示不显示管理按钮 —— 这是展示位，不是安全边界。
-   */
+  /** 当前登录者在该板块的维护权；前端据此显隐按钮，不是安全边界。 */
   canModerate: boolean;
+  bookmarked: boolean;
+  minTrustLevel: number;
+  gateLocked: boolean;
+  lottery: LotteryPayload | null;
   posts: Array<{
     id: string;
     floor: number;
+    /** Markdown 原文，编辑框回填用；展示只用 bodyHtml。 */
+    bodyMd: string;
     bodyHtml: string;
     state: string;
     isThreadAuthor: boolean;
+    /** 作者被当前登录者屏蔽：前端折叠显示 */
+    authorBlocked: boolean;
     createdAt: string;
     editedAt: string | null;
     editCount: number;
@@ -158,7 +194,6 @@ export interface ThreadDetail {
       avatarUrl: string | null;
       role: string;
       trustLevel: number;
-      title: string | null;
     };
     replyTo: { id: string; floor: number; handle: string } | null;
     quote: { id: string; floor: number; handle: string; bodyText: string } | null;
@@ -167,12 +202,7 @@ export interface ThreadDetail {
     /** 当前登录者是否可以编辑/删除这一层（作者本人或维护者）。 */
     canEdit: boolean;
     canDelete: boolean;
-    /**
-     * 这一层收到的打赏，最新在前。
-     *
-     * 与楼层一起返回而不是另开一个接口：一屏楼层的打赏加起来也就几条，
-     * 逐层再发一次请求会让主题页开头瞬间发出十几个请求。
-     */
+    /** 该层收到的打赏，最新在前；与楼层一起返回避免逐层请求。 */
     rewards: Array<{
       id: string;
       amount: number;
@@ -182,12 +212,9 @@ export interface ThreadDetail {
       createdAt: string;
     }>;
   }>;
-  /**
-   * 投票数据。只有投票帖有，其余类型为 null。
-   *
-   * 票数每次读取时现算：投票是低频写、读取时 join 一次比维护计数器更省心，
-   * 也不会出现「计数器与票行不一致」这种只能靠定时任务擦屁股的状态。
-   */
+  hasMorePosts: boolean;
+  nextPostCursor: number | null;
+  /** 投票数据仅投票帖有，票数每次读取现算，不维护计数器。 */
   poll: PollPayload | null;
   /** 当前登录者的身份，未登录为 null。前端据此决定显隐，真正的判定仍在服务端。 */
   viewer: {
@@ -198,32 +225,23 @@ export interface ThreadDetail {
   } | null;
 }
 
-/**
- * 主题详情。
- *
- * viewer 从会话里来，可能是 null（未登录）。它只影响三件事：
- * 点赞的 mine、每层的 canEdit / canDelete。正文内容对所有人生成，
- * 因为「谁能改」是按钮显隐的问题，不是能否看见的问题。
- */
-export async function getThreadDetail(
-  id: string,
+async function hydratePosts(
+  postRows: Awaited<ReturnType<typeof listPostsByThread>>,
   viewer: SessionUser | null,
-  postLimit = 50,
-): Promise<ThreadDetail> {
-  const row = await findThreadById(id);
-  if (!row) throw notFound("主题不存在");
-
-  const tagRows = await listTagsForThreads([id]);
-  const postRows = await listPostsByThread(id, postLimit);
-
-  // 点赞一次性批量取回，不按楼层逐个 count。
-  const reactionMap = await summarizeReactions(
-    postRows.map((post) => post.id),
-    viewer?.id ?? null,
-  );
-
-  // 打赏也是一次批量取回：每层各查一次的话，50 层的主题就是 50 次往返。
-  const rewardRows = await listRewardsForPosts(postRows.map((post) => post.id));
+  boardModerator: boolean,
+): Promise<ThreadPostItem[]> {
+  const postIds = postRows.map((post) => post.id);
+  const [reactionMap, rewardRows, blockedRows] = await Promise.all([
+    summarizeReactions(postIds, viewer?.id ?? null),
+    listRewardsForPosts(postIds),
+    viewer
+      ? db
+          .select({ id: userBlocks.blockedId })
+          .from(userBlocks)
+          .where(eq(userBlocks.blockerId, viewer.id))
+      : Promise.resolve([]),
+  ]);
+  const blockedIds = new Set(blockedRows.map((row) => row.id));
   const rewardMap = new Map<string, typeof rewardRows>();
   for (const item of rewardRows) {
     const bucket = rewardMap.get(item.postId);
@@ -231,73 +249,161 @@ export async function getThreadDetail(
     else rewardMap.set(item.postId, [item]);
   }
 
-  const boardModerator = viewer ? await canModerateBoard(viewer, row.boardId) : false;
+  return postRows.map((post) => ({
+    id: post.id,
+    floor: post.floor,
+    // Markdown 原文只用来回填编辑框，只给能编辑的人；其余人只要 bodyHtml，楼层响应体约小一半
+    bodyMd: post.state === "visible" && viewer !== null && post.authorId === viewer.id ? post.bodyMd : "",
+    bodyHtml: post.state === "visible" ? post.bodyHtml : "",
+    state: post.state,
+    isThreadAuthor: post.isThreadAuthor,
+    authorBlocked: blockedIds.has(post.authorId),
+    createdAt: post.createdAt.toISOString(),
+    editedAt: post.editedAt ? post.editedAt.toISOString() : null,
+    editCount: post.editCount,
+    author: {
+      handle: post.authorHandle,
+      displayName: post.authorDisplayName,
+      avatarUrl: post.authorAvatarUrl,
+      role: post.authorRole,
+      trustLevel: post.authorTrustLevel,
+    },
+    replyTo: post.replyToId && post.replyToFloor !== null && post.replyToHandle
+      ? { id: post.replyToId, floor: post.replyToFloor, handle: post.replyToHandle }
+      : null,
+    quote: post.quotePostId && post.quoteFloor !== null && post.quoteHandle
+      ? {
+          id: post.quotePostId,
+          floor: post.quoteFloor,
+          handle: post.quoteHandle,
+          bodyText: post.quoteBodyText ?? "",
+        }
+      : null,
+    reaction: {
+      count: reactionMap.get(post.id)?.count ?? 0,
+      mine: reactionMap.get(post.id)?.mine ?? false,
+    },
+    rewards: (rewardMap.get(post.id) ?? []).map((item) => ({
+      id: item.id,
+      amount: item.amount,
+      currencyCode: item.currencyCode,
+      message: item.message,
+      fromHandle: item.fromHandle,
+      createdAt: item.createdAt.toISOString(),
+    })),
+    canEdit: viewer !== null && post.authorId === viewer.id && post.state === "visible",
+    canDelete:
+      viewer !== null &&
+      post.floor !== 1 &&
+      (post.authorId === viewer.id || boardModerator) &&
+      post.state !== "deleted",
+  }));
+}
 
-  return {
-    canModerate: boardModerator,
-    poll: await getPoll(id, viewer),
-    thread: toListItem(
-      row,
-      tagRows.map((tag) => ({ slug: tag.slug, name: tag.name })),
-    ),
-    viewer: viewer
+/** 主题详情；viewer 可为 null，只影响点赞 mine 与各层 canEdit/canDelete。 */
+export async function getThreadDetail(
+  id: string,
+  viewer: SessionUser | null,
+  postLimit = 50,
+): Promise<ThreadDetail> {
+  const row = await findThreadById(id, viewer?.id);
+  if (!row) throw notFound("主题不存在");
+
+  // 互不依赖的查询并发发出：原来逐条 await，每次打开主题要串行走完全部往返
+  const [tagRows, rawPosts, boardModerator, bookmarked, grants] = await Promise.all([
+    listTagsForThreads([id]),
+    listPostsByThread(id, postLimit + 1),
+    viewer ? canModerateBoard(viewer, row.boardId) : Promise.resolve(false),
+    viewer ? isThreadBookmarked(viewer.id, id) : Promise.resolve(false),
+    viewer ? listGrants(viewer.id) : Promise.resolve(null),
+  ]);
+  const hasMorePosts = rawPosts.length > postLimit;
+  const postRows = hasMorePosts ? rawPosts.slice(0, postLimit) : rawPosts;
+  const viewerPayload =
+    viewer && grants
       ? {
           id: viewer.id,
           handle: viewer.handle,
           role: viewer.role,
-          capabilities: capabilitiesOf(viewer, await listGrants(viewer.id)),
+          capabilities: capabilitiesOf(viewer, grants),
         }
-      : null,
-    posts: postRows.map((post) => ({
-      id: post.id,
-      floor: post.floor,
-      // 被治理屏蔽的楼层对读者只返回空正文，楼层号保留——
-      // 直接不返回会让楼层号出现空洞，读者会以为内容丢了。
-      bodyHtml: post.state === "visible" ? post.bodyHtml : "",
-      state: post.state,
-      isThreadAuthor: post.isThreadAuthor,
-      createdAt: post.createdAt.toISOString(),
-      editedAt: post.editedAt ? post.editedAt.toISOString() : null,
-      editCount: post.editCount,
-      author: {
-        handle: post.authorHandle,
-        displayName: post.authorDisplayName,
-        avatarUrl: post.authorAvatarUrl,
-        title: post.authorTitle,
-        role: post.authorRole,
-        trustLevel: post.authorTrustLevel,
-      },
-      replyTo: post.replyToId && post.replyToFloor !== null && post.replyToHandle
-        ? { id: post.replyToId, floor: post.replyToFloor, handle: post.replyToHandle }
-        : null,
-      quote: post.quotePostId && post.quoteFloor !== null && post.quoteHandle
-        ? {
-            id: post.quotePostId,
-            floor: post.quoteFloor,
-            handle: post.quoteHandle,
-            bodyText: post.quoteBodyText ?? "",
-          }
-        : null,
-      reaction: {
-        count: reactionMap.get(post.id)?.count ?? 0,
-        mine: reactionMap.get(post.id)?.mine ?? false,
-      },
-      rewards: (rewardMap.get(post.id) ?? []).map((item) => ({
-        id: item.id,
-        amount: item.amount,
-        currencyCode: item.currencyCode,
-        message: item.message,
-        fromHandle: item.fromHandle,
-        createdAt: item.createdAt.toISOString(),
-      })),
-      // 首楼不能单独删（删主题是另一条路径），所以 canDelete 对首楼恒为 false。
-      canEdit: viewer !== null && post.authorId === viewer.id && post.state === "visible",
-      canDelete:
-        viewer !== null &&
-        post.floor !== 1 &&
-        (post.authorId === viewer.id || boardModerator) &&
-        post.state !== "deleted",
-    })),
+      : null;
+  const gateLocked =
+    row.minTrustLevel > 0 &&
+    !(
+      viewer &&
+      (viewer.trustLevel >= row.minTrustLevel || viewer.id === row.authorId || boardModerator)
+    );
+
+  if (gateLocked) {
+    // 末位回复人只在门槛页显示（看不到楼层时的替代信息），正常路径不查
+    const lastPosterName = (await listLastPostersForThreads([id]))[0]?.displayName ?? null;
+    return {
+      canModerate: boardModerator,
+      bookmarked,
+      minTrustLevel: row.minTrustLevel,
+      gateLocked: true,
+      lottery: null,
+      poll: null,
+      thread: toListItem(
+        row,
+        tagRows.map((tag) => ({ slug: tag.slug, name: tag.name })),
+        lastPosterName,
+      ),
+      viewer: viewerPayload,
+      posts: [],
+      hasMorePosts: false,
+      nextPostCursor: null,
+    };
+  }
+
+  const [lottery, poll, hydrated] = await Promise.all([
+    getLotteryPayload(row, viewer?.id ?? null),
+    getPoll(id, viewer),
+    hydratePosts(postRows, viewer, boardModerator),
+  ]);
+
+  return {
+    canModerate: boardModerator,
+    bookmarked,
+    minTrustLevel: row.minTrustLevel,
+    gateLocked: false,
+    lottery,
+    poll,
+    thread: toListItem(
+      row,
+      tagRows.map((tag) => ({ slug: tag.slug, name: tag.name })),
+    ),
+    viewer: viewerPayload,
+    posts: hydrated,
+    hasMorePosts,
+    nextPostCursor: hasMorePosts ? (postRows[postRows.length - 1]?.floor ?? null) : null,
+  };
+}
+
+/** 分页加载主题楼层（支持只看楼主与正序/倒序）。 */
+export async function getThreadPosts(
+  id: string,
+  viewer: SessionUser | null,
+  options: { afterFloor?: number; limit?: number; authorOnly?: boolean; sort?: "asc" | "desc" } = {},
+): Promise<ThreadPostsPage> {
+  const row = await findThreadById(id);
+  if (!row) throw notFound("主题不存在");
+  const limit = Math.min(Math.max(options.limit ?? 50, 1), 100);
+  const sort = options.sort === "desc" ? "desc" : "asc";
+  const rawPosts = await listPostsByThread(id, limit + 1, {
+    afterFloor: options.afterFloor,
+    sort,
+    authorId: options.authorOnly ? row.authorId : undefined,
+  });
+  const hasMorePosts = rawPosts.length > limit;
+  const postRows = hasMorePosts ? rawPosts.slice(0, limit) : rawPosts;
+  const boardModerator = viewer ? await canModerateBoard(viewer, row.boardId) : false;
+
+  return {
+    posts: await hydratePosts(postRows, viewer, boardModerator),
+    hasMorePosts,
+    nextPostCursor: hasMorePosts ? (postRows[postRows.length - 1]?.floor ?? null) : null,
   };
 }
 /* ---------- 管理：主题状态 ---------- */
@@ -309,15 +415,7 @@ export interface ThreadStatusPatch {
   archived?: boolean;
 }
 
-/**
- * 改主题的置顶 / 精华 / 锁定 / 归档。
- *
- * 权限边界：moderator 只能管「内容状态」（置顶/精华/锁定/归档），
- * 这些都可逆、也都写在审计里。真正不可逆的动作（删帖、删号）走别的路径。
- *
- * `locked` 与 `archived` 都写进同一个 status 字段，所以不能同时为真 ——
- * 同时传两个会得到 422，而不是「后者覆盖前者」那种说不清的结果。
- */
+/** 改主题置顶/精华/锁定/归档；moderator 只管内容状态，locked 与 archived 互斥。 */
 export async function patchThreadStatus(
   actor: SessionUser,
   threadId: string,
@@ -369,6 +467,7 @@ export async function patchThreadStatus(
 export interface ThreadPatchInput {
   title?: string;
   tags?: string[];
+  boardId?: string;
 }
 
 export interface ThreadPatchResult {
@@ -377,16 +476,7 @@ export interface ThreadPatchResult {
   tags: Array<{ slug: string; name: string }>;
 }
 
-/**
- * 软删除主题（spec 6.2 的 DELETE /threads/:id）。
- *
- * 权限：作者本人或该板块的维护者。删除是「这件事不该继续存在」的判断，
- * 与锁定/归档不同 —— 后者是管理动作，前者可能是作者自己的决定，
- * 所以作者不必求人。
- *
- * 维护者删别人的主题要写审计：删掉的内容谁也读不到了，
- * 事后要能回答「是谁、什么时候」。作者删自己的不写，理由同 patchThread。
- */
+/** 软删除主题：作者本人或板块维护者可为，维护者删他人主题须写审计。 */
 export async function deleteThread(
   actor: SessionUser,
   threadId: string,
@@ -415,15 +505,7 @@ export async function deleteThread(
   }
 }
 
-/**
- * 改标题与标签（spec 6.2 的 PATCH /threads/:id）。
- *
- * 权限：作者本人或维护者及以上。这里只管「谁能改」，不管「能改成什么」——
- * 长度与个数上限在路由层的 patchThreadSchema 里（它依赖站点设置，只有那里拿得到）。
- *
- * 作者改自己的主题不写审计：那是日常编辑，不是管理动作，写进去只会把
- * 审计日志变成流水账。维护者改别人的主题要写 —— 那才是需要事后追问的行为。
- */
+/** 改标题与标签：作者本人或维护者可为，长度上限在路由层 schema 按站点设置校验。 */
 export async function patchThread(
   actor: SessionUser,
   threadId: string,
@@ -438,6 +520,13 @@ export async function patchThread(
     throw forbidden("只有作者或维护者可以改主题");
   }
 
+  if (input.boardId !== undefined && input.boardId !== thread.boardId) {
+    if (!isModerator || !(await canModerateBoard(actor, input.boardId))) {
+      throw forbidden("只有目标与原板块的维护者可以移动主题");
+    }
+    const moved = await updateThreadBoard(threadId, input.boardId);
+    if (!moved) throw notFound("目标板块不存在");
+  }
   if (input.title !== undefined) {
     await updateThreadTitle(threadId, input.title, tokenizeForSearch(input.title));
   }

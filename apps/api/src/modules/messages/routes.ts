@@ -15,13 +15,7 @@ const sendSchema = z.object({
   body: z.string().max(2000, "私信最多 2000 个字符"),
 });
 
-/**
- * 私信与屏蔽的路由。
- *
- * 全部需要登录：未登录的人既没有收件箱，也没有可被屏蔽的身份。
- * /api/messages/unread 必须注册在 /api/messages/:handle 之前，
- * 否则 "unread" 会被当成一个用户名（Fastify 按注册顺序匹配）。
- */
+/** 私信与屏蔽路由全部需登录；/unread 必须先于 /:handle 注册，否则被当用户名。 */
 export async function messageRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/messages/conversations", async (request) => {
     const user = await requireUser(request);

@@ -7,14 +7,7 @@ import { hashPassword } from "../apps/api/src/lib/password.ts";
 import { createSession } from "../apps/api/src/lib/session.ts";
 import { sql } from "drizzle-orm";
 
-/**
- * 信任等级的后台与读帖。
- *
- * 这里守的是三件在纯函数里看不到的事：
- *   1. 普通人碰不到后台接口（fail-closed 的权限前缀）。
- *   2. 条件组的合法性在服务端拦住，而不是靠前端不发出坏数据。
- *   3. 读帖上报真的会落库并推动等级 —— 浏览器不上报，读帖条件就永远不达成。
- */
+/** 信任规则后台：权限 fail-closed、条件组服务端校验、读帖上报真的落库并推动等级。 */
 
 const PASSWORD = "test-password-12345";
 const PREFIX = "tr_";
@@ -94,12 +87,7 @@ async function createThread(handle, title) {
   return response.json();
 }
 
-/**
- * 种子快照。
- *
- * 后台用例会整体搬走 1–3 级（换到 51–53），必须在 before 里先存下来 ——
- * 测试中途失败时 after 还得靠它把库还原，否则下一次跑就没种子可用了。
- */
+/** 种子快照：后台用例会搬走 1–3 级，after 靠它还原，否则下次没有种子可用。 */
 
 let seedRules = [];
 
@@ -226,12 +214,7 @@ describe("信任等级后台", () => {
     assert.equal((await readRules("tr_admin")).some((rule) => rule.level === 9), false);
   });
 
-  /**
-   * 最后一个等级不能删。
-   *
-   * 每个测试都是独立用例，谁也不该依赖谁留下的状态 —— 这条要真的删到只剩一个，
-   * 所以自己把等级表清空再铺一套一次性的，结束时连同种子一起整表还原。
-   */
+  /** 最后一个等级不能删：先清空等级表铺一次性数据，结束整表还原种子。 */
   test("最后一个等级不能删", async () => {
     try {
       await db.execute(sql`delete from trust_rules`);
@@ -293,8 +276,7 @@ describe("读帖", () => {
     assert.equal(patched.statusCode, 200, patched.body);
 
     try {
-      // 读帖行是「每人每帖一行」，跨用例累积 —— 先把本人的读帖记录清空，
-      // 否则别的用例读过的帖子会一起算进来。
+      // 读帖行跨用例累积，先清空本人记录，否则别的用例读过的帖子会一起算进来。
       await db.execute(sql`delete from thread_reads where user_id = ${ids.get("tr_user")}`);
       await db.execute(sql`delete from posts where thread_id in (select id from threads where board_id in (select id from boards where slug like ${PREFIX + "%"}))`);
       await db.execute(sql`update users set trust_level = 0 where id = ${ids.get("tr_user")}`);

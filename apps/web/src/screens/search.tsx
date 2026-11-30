@@ -9,23 +9,22 @@ import {
   ListCard,
   Segmented,
   SegmentedItem,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   Skeleton,
+  Toggle,
 } from "@flygeon/design-system";
 import { useLocation } from "preact-iso";
 import { Search } from "lucide-react";
 import { ApiError } from "@/lib/api";
 import { flattenSearch, useSearch } from "@/features/search/queries";
-import type { EntrySearchItem, SearchResultItem, SearchSort } from "@/lib/types";
+import { useBoards } from "@/features/threads/queries";
+import type { SearchResultItem, SearchSort } from "@/lib/types";
 
-/**
- * 检索结果屏。
- *
- * 查询词放在 URL 的 ?q= 里，不放组件 state：搜索结果要能被分享、能被刷新、
- * 能被浏览器后退恢复。这也是 spec 里「状态该是链接的一部分」的那条原则。
- *
- * 高亮片段由服务端渲染好（带 <mark> 且已转义），这里直接注入 ——
- * 前端再做一次净化会把 <mark> 弄坏，而两边的规则不一致时问题极难查。
- */
+/** 查询词放 URL 的 ?q= 以便分享刷新后退；高亮片段由服务端转义渲染，前端再净化会弄坏 <mark> */
 
 export interface SearchScreenProps {
   query?: Record<string, string>;
@@ -36,28 +35,9 @@ const SORT_LABELS: Array<{ value: SearchSort; label: string }> = [
   { value: "newest", label: "最新" },
 ];
 
-function EntryRow({ item }: { item: EntrySearchItem }) {
-  return (
-    <a href={`/w/${item.slug}`} className="block px-4 py-3 hover:bg-card-hover">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <Badge variant="info" size="sm">
-          条目
-        </Badge>
-        <h3 className="min-w-0 text-sm font-medium leading-snug">{item.title}</h3>
-      </div>
-      {item.highlight ? (
-        <p
-          className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground [&_mark]:bg-highlight-subtle [&_mark]:text-foreground"
-          dangerouslySetInnerHTML={{ __html: item.highlight }}
-        />
-      ) : null}
-    </a>
-  );
-}
-
 function ResultRow({ item }: { item: SearchResultItem }) {
   return (
-    <a href={`/t/${item.id}`} className="block px-4 py-3 hover:bg-card-hover">
+    <a href={`/t/${item.number}`} className="block px-4 py-3 transition-colors hover:bg-card-hover">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         {item.isSolved ? (
           <Badge variant="success" size="sm" dot>
@@ -69,7 +49,7 @@ function ResultRow({ item }: { item: SearchResultItem }) {
             精华
           </Badge>
         ) : null}
-        <span className="font-mono text-2xs uppercase tracking-widest text-subtle-foreground">
+        <span className="font-mono text-2xs text-subtle-foreground">
           {item.board.name}
         </span>
         <h3 className="min-w-0 text-sm font-medium leading-snug">{item.title}</h3>
@@ -93,13 +73,13 @@ function ResultRow({ item }: { item: SearchResultItem }) {
 
 export function SearchScreen({ query: routeQuery }: SearchScreenProps) {
   const { route, query: locationQuery } = useLocation();
-  // preact-iso 把 URL 的查询串放在 location.query 里，同时也会作为 props 传进来。
-  // 两个都取一下：屏幕既能被路由直接挂载，也能在测试里单独渲染。
+  // 查询串既在 props 也在 location.query：两个都取，路由挂载与测试单独渲染都能用
   const initialQ = routeQuery?.q ?? locationQuery?.q ?? "";
 
   const [draft, setDraft] = useState(initialQ);
   const [q, setQ] = useState(initialQ);
   const [sort, setSort] = useState<SearchSort>("relevance");
+  const [scope, setScope] = useState<"all" | "threads" | "users">("all");
 
   // URL 变了（比如点了面包屑回到上一页）就同步到输入框，否则输入框里是旧词。
   useEffect(() => {
@@ -107,16 +87,30 @@ export function SearchScreen({ query: routeQuery }: SearchScreenProps) {
     setQ(initialQ);
   }, [initialQ]);
 
-  const search = useSearch({ q, sort });
-  const { results, entries, hasMore } = flattenSearch(search.data?.pages);
+  const [board, setBoard] = useState("all");
+  const [range, setRange] = useState("any");
+  const [authorDraft, setAuthorDraft] = useState("");
+  const [author, setAuthor] = useState("");
+  const [solvedOnly, setSolvedOnly] = useState(false);
+  const boards = useBoards();
+
+  const search = useSearch({
+    q,
+    sort,
+    board: board === "all" ? undefined : board,
+    range: range === "any" ? undefined : range,
+    author: author || undefined,
+    solvedOnly,
+  });
+  const { results, users, hasMore } = flattenSearch(search.data?.pages);
 
   // 与 login.tsx 同一个理由：JSX 类型统一走 React，onSubmit 的参数必须是 FormEvent。
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const next = draft.trim();
     setQ(next);
-    // 用 replace 而不是 push：连续微调关键词不该在历史里堆一串条目，
-    // 用户按一次后退应该回到进入搜索之前的那一页。
+    setAuthor(authorDraft.trim().replace(/^@/, ""));
+    // 用 replace 不用 push：连续微调关键词不该堆历史，后退该回到进入搜索之前
     route(next ? `/search?q=${encodeURIComponent(next)}` : "/search", true);
   }
 
@@ -151,6 +145,53 @@ export function SearchScreen({ query: routeQuery }: SearchScreenProps) {
             </SegmentedItem>
           ))}
         </Segmented>
+        <Segmented
+          value={scope}
+          onValueChange={(value) => setScope(value as "all" | "threads" | "users")}
+        >
+          <SegmentedItem value="all">全部</SegmentedItem>
+          <SegmentedItem value="threads">主题</SegmentedItem>
+          <SegmentedItem value="users">成员</SegmentedItem>
+        </Segmented>
+        {/* 筛选：版块、时间、作者、只看已解决；作者随「搜索」一起提交，其余即改即查 */}
+        <div className="flex w-full flex-wrap items-center gap-2">
+          <Select value={board} onValueChange={setBoard}>
+            <SelectTrigger className="w-36" aria-label="版块">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">全部版块</SelectItem>
+              {(boards.data ?? []).map((item) => (
+                <SelectItem key={item.slug} value={item.slug}>
+                  {item.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select value={range} onValueChange={setRange}>
+            <SelectTrigger className="w-32" aria-label="时间">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="any">不限时间</SelectItem>
+              <SelectItem value="day">一天内</SelectItem>
+              <SelectItem value="week">一周内</SelectItem>
+              <SelectItem value="month">一个月内</SelectItem>
+              <SelectItem value="year">一年内</SelectItem>
+            </SelectContent>
+          </Select>
+          <Input
+            name="author"
+            value={authorDraft}
+            placeholder="作者 @handle"
+            aria-label="作者"
+            className="h-9 w-40"
+            onInput={(event) => setAuthorDraft((event.target as HTMLInputElement).value)}
+          />
+          <Toggle variant="outline" size="sm" pressed={solvedOnly} onPressedChange={setSolvedOnly}>
+            只看已解决
+          </Toggle>
+        </div>
       </form>
 
       <div className="mt-4">
@@ -171,26 +212,33 @@ export function SearchScreen({ query: routeQuery }: SearchScreenProps) {
           </Banner>
         ) : null}
 
-        {search.isSuccess && results.length === 0 && entries.length === 0 ? (
+        {search.isSuccess && results.length === 0 && users.length === 0 ? (
           <EmptyState title={`没有找到与「${q}」相关的内容`} />
         ) : null}
 
-        {entries.length > 0 ? (
+        {(scope === "all" || scope === "users") && users.length > 0 ? (
           <div className="mb-4">
-            <p className="mb-2 font-mono text-2xs uppercase tracking-widest text-subtle-foreground">
-              条目
+            <p className="mb-2 font-mono text-2xs text-subtle-foreground">
+              成员
             </p>
             <ListCard>
-              {entries.map((item) => (
-                <EntryRow key={item.id} item={item} />
+              {users.map((item) => (
+                <a
+                  key={item.handle}
+                  href={`/u/${item.handle}`}
+                  className="flex items-center justify-between px-4 py-2.5 text-sm transition-colors hover:bg-accent"
+                >
+                  <span className="font-medium">{item.displayName}</span>
+                  <span className="font-mono text-2xs text-subtle-foreground">@{item.handle}</span>
+                </a>
               ))}
             </ListCard>
           </div>
         ) : null}
 
-        {results.length > 0 ? (
+        {(scope === "all" || scope === "threads") && results.length > 0 ? (
           <>
-            <p className="mb-2 font-mono text-2xs uppercase tracking-widest text-subtle-foreground">
+            <p className="mb-2 font-mono text-2xs text-subtle-foreground">
               {results.length} 条结果
             </p>
             <ListCard>

@@ -9,11 +9,7 @@ export interface ToastOptions {
   duration?: number;
 }
 
-/**
- * Where the stack docks. `bottom-right` is the default trailing-edge stack;
- * `top-center` drops notices under the app chrome, which suits surfaces whose
- * bottom-right corner is already occupied by a primary action.
- */
+/** 堆叠位置：bottom-right 默认，top-center 用于右下已被主操作占据的界面 */
 export type ToastPosition = "bottom-right" | "top-center";
 
 export interface ToastContextValue {
@@ -43,8 +39,7 @@ function ToastCard({
   position: ToastPosition;
   onDismiss: (id: string) => void;
 }) {
-  // The entrance keyframes read whichever axis the current edge needs: a
-  // bottom-right stack slides in on X, a top-center one drops in on Y.
+  // 入场动画按当前边读轴：右下从 X 滑入，顶部从 Y 落下
   const enter =
     position === "top-center"
       ? ({ "--fds-enter-y": "-0.75rem" } as React.CSSProperties)

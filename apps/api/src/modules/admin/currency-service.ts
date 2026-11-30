@@ -9,12 +9,7 @@ import { invalidateSettingsCache } from "../settings/service.ts";
 import { findCurrency, getTransactions, grant, spend, listAllCurrencies } from "../currency/service.ts";
 import { listLevelTiers } from "../currency/repo.ts";
 
-/**
- * 积分的后台操作。
- *
- * 权限统一用 admin:settings：积分规则就是站点配置的一部分，
- * 单开一个 admin:currency 只会让管理员在权限组里多勾一次同一件事。
- */
+/** 积分的后台操作，权限统一用 admin:settings：积分规则就是站点配置的一部分。 */
 
 const CODE_RE = /^[a-z][a-z0-9_-]{1,19}$/;
 
@@ -139,12 +134,7 @@ export async function updateCurrency(
   return { ...updated, holders: 0 };
 }
 
-/**
- * 删除货币。
- *
- * 有余额就不让删：那是真实存在的账，删掉等于替用户把钱清零。
- * 想停用请把 isActive 关掉 —— 那才是正确的「下架」动作。
- */
+/** 有余额就不让删货币，否则等于替用户把钱清零；下架请把 isActive 关掉。 */
 export async function deleteCurrency(actor: SessionUser, code: string, ip: string | null): Promise<{ deleted: true }> {
   await assertAdminPrivilege(actor, "admin:settings");
   const before = await findCurrency(code);
@@ -180,13 +170,7 @@ export interface ManualAdjustInput {
   reason?: string;
 }
 
-/**
- * 手动增减。正数入账，负数扣款。
- *
- * 与自动加分的区别：不受每日上限约束、不去重、扣款允许扣成负数吗 —— 不允许。
- * 管理员想清零请分两步：先看余额，再扣对应的数；允许负数会让「余额」这个
- * 数字失去意义，之后每一处展示都要处理负号。
- */
+/** 手动增减不受每日上限约束也不去重，但扣款不允许扣成负数。 */
 export async function adjustBalance(
   actor: SessionUser,
   input: ManualAdjustInput,

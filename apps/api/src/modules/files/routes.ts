@@ -1,17 +1,42 @@
 import type { FastifyInstance } from "fastify";
+import sharp from "sharp";
 import { requireUser } from "../auth/routes.ts";
 import { updateProfile } from "../auth/repo.ts";
 import { getSettings } from "../settings/service.ts";
 import { validationFailed } from "../../lib/errors.ts";
 import { avatarUploadLimits, MAX_UPLOAD_BYTES, readUpload, saveUpload } from "./service.ts";
 
-/**
- * 上传与取图。
- *
- * 两条路由的认证要求不同，所以分开写：
- *   POST /api/uploads  要登录（写操作，走 CSRF 钩子）
- *   GET  /uploads/*    公开（图片地址会出现在别人浏览的页面里）
- */
+/** 站点图标转 PNG 的小缓存：key 与尺寸做键，最多留几张 */
+const iconCache = new Map<string, Buffer>();
+
+async function iconPng(size: 192 | 512): Promise<Buffer | null> {
+  const settings = await getSettings();
+  const url = settings.faviconUrl || settings.logoUrl;
+  if (!url) return null;
+  const cacheKey = `${size}:${url}`;
+  const hit = iconCache.get(cacheKey);
+  if (hit) return hit;
+
+  let source: Buffer;
+  if (url.startsWith("/uploads/")) {
+    const found = await readUpload(url.slice("/uploads/".length));
+    if (!found) return null;
+    source = found.body;
+  } else {
+    // 外链图标：只允许 http(s)，拒绝后直接当没有设置
+    const res = await fetch(url, { signal: AbortSignal.timeout(5000) }).catch(() => null);
+    if (!res || !res.ok) return null;
+    source = Buffer.from(await res.arrayBuffer());
+  }
+
+  const png = await sharp(source)
+    .resize(size, size, { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } })
+    .png()
+    .toBuffer();
+  if (iconCache.size > 8) iconCache.clear();
+  iconCache.set(cacheKey, png);
+  return png;
+}
 export async function uploadRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api/uploads", async (request, reply) => {
     const user = await requireUser(request);
@@ -23,8 +48,7 @@ export async function uploadRoutes(app: FastifyInstance): Promise<void> {
     try {
       buffer = await file.toBuffer();
     } catch (error) {
-      // multipart 在超过 fileSize 时抛的是自己的错误，文案对用户没意义，
-      // 换成一句能读的；其它错误照旧往上抛。
+      // multipart 超限抛的错误文案对用户没意义，换成一句能读的
       if ((error as { code?: string }).code === "FST_REQ_FILE_TOO_LARGE") {
         throw validationFailed("图片不能超过 5 MB");
       }
@@ -45,16 +69,7 @@ export async function uploadRoutes(app: FastifyInstance): Promise<void> {
     });
   });
 
-  /**
-   * 上传头像。
-   *
-   * 和插图分成两条路由，因为限额不同：插图是 5 MB 固定，头像的大小与格式
-   * 由后台设置决定。合成一条再按用途分支，只会让「这条路由到底按哪个限额」
-   * 变成需要读代码才知道的事。
-   *
-   * 上传成功就直接写 users.avatar_url —— 让前端再发一次 PATCH 的话，中间
-   * 失败会留下一个「传上去了但没换」的文件，用户不知道头像到底改没改。
-   */
+  /** 上传头像：限额由后台设置决定，成功后直接写 avatar_url 以免留下未换的孤儿文件 */
   app.post("/api/uploads/avatar", async (request, reply) => {
     const user = await requireUser(request);
     const settings = await getSettings();
@@ -79,11 +94,23 @@ export async function uploadRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /**
-   * 取图。key 里带 /，所以用通配参数。
-   *
-   * 缓存一年 + immutable：key 里是随机 uuid，内容永不改写，
-   * 同一个 key 换内容只可能是有人手工动了磁盘，那种情况不该被缓存照顾。
+   * 图标入口：标签页图标与 PWA 清单都指到这里，而不是直接指到 /uploads/ 的原图。
+   * 上传的 WebP 没有尺寸元数据、浏览器对标签页图标的格式支持也不齐，所以这里统一转成
+   * 192/512 的 PNG。按内容缓存：Logo 换 URL 才换图，原 key 不变。
    */
+  app.get("/site-icon-192.png", async (_request, reply) => {
+    const png = await iconPng(192);
+    if (!png) return reply.status(404).send({ error: { code: "NOT_FOUND", message: "还没有设置站点图标" } });
+    return reply.header("Content-Type", "image/png").header("Cache-Control", "public, max-age=86400").send(png);
+  });
+
+  app.get("/site-icon-512.png", async (_request, reply) => {
+    const png = await iconPng(512);
+    if (!png) return reply.status(404).send({ error: { code: "NOT_FOUND", message: "还没有设置站点图标" } });
+    return reply.header("Content-Type", "image/png").header("Cache-Control", "public, max-age=86400").send(png);
+  });
+
+  /** 取图：key 带 / 用通配参数，缓存一年加 immutable（key 是随机 uuid、内容永不改写） */
   app.get<{ Params: { "*": string } }>("/uploads/*", async (request, reply) => {
   const key = request.params["*"];
     const found = key ? await readUpload(key) : null;

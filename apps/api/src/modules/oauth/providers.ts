@@ -1,17 +1,7 @@
 import { env } from "../../env.ts";
 import type { ResolvedSettings } from "../settings/catalog.ts";
 
-/**
- * OAuth 提供方清单：谁配了、怎么配。
- *
- * 单独成一个模块，是因为「哪些按钮该出现」有三处要问：登录页（公开配置）、
- * 后台设置页（回调地址提示）、路由注册（后端）。三处各自写一遍
- * `if (clientId && clientSecret)`，迟早会出现「按钮在、路由不在」的半残状态。
- *
- * 凭据来源是 ResolvedSettings（库优先、env 回退），所以这些函数都要求
- * 调用方把已经算好的设置传进来 —— 本模块不自己去读库，否则 boot 阶段
- * 的注册逻辑会和缓存刷新绕成环。
- */
+/** 提供方清单唯一来源：哪些按钮出现由它决定，凭据来自调用方传入的 ResolvedSettings */
 
 export type OAuthProviderId = "github" | "oidc";
 
@@ -35,22 +25,12 @@ export interface OAuthProviderConfig extends OAuthProviderSummary {
   callbackUri: string;
 }
 
-/**
- * 回调地址只由 PUBLIC_API_URL 决定，和凭据无关。
- *
- * 后台把它原样显示出来，是因为配 OAuth 应用时最容易填错的就是这一格：
- * 少一个 /api、把 9179 写成 9178、localhost 和 127.0.0.1 混用，都会让
- * 授权页报 redirect_uri_mismatch，而错误信息不会告诉你正确值是什么。
- */
+/** 回调地址只由 PUBLIC_API_URL 决定，与凭据无关，后台原样展示 */
 export function oauthCallbackUrlOf(id: OAuthProviderId): string {
   return `${env.PUBLIC_API_URL}/api/auth/oauth/${id}/callback`;
 }
 
-/**
- * 已配置的提供方。
- *
- * 顺序即登录页按钮顺序：GitHub 在前 —— 它是这两条里用户更可能有的账号。
- */
+/** 返回顺序即登录页按钮顺序，GitHub 在前 */
 export function configuredOAuthProviders(settings: ResolvedSettings): OAuthProviderSummary[] {
   const list: OAuthProviderSummary[] = [];
   if (settings.oauthGithubClientId && settings.oauthGithubClientSecret) {
@@ -80,8 +60,7 @@ export function oauthProviderConfig(
       authorizePath: "/login/oauth/authorize",
       tokenHost: "https://github.com",
       tokenPath: "/login/oauth/access_token",
-      // user:email 单独申请是必须的：GitHub 的 /user 只有在用户公开邮箱时
-      // 才返回 email 字段，私有邮箱必须走 /user/emails。
+      // user:email 必须单独申请，否则 /user 只给公开邮箱，私有邮箱要走 /user/emails
       scope: ["read:user", "user:email"],
       callbackUri,
     };
@@ -98,8 +77,7 @@ export function oauthProviderConfig(
       name: settings.oauthOidcName,
       clientId: settings.oauthOidcClientId,
       clientSecret: settings.oauthOidcClientSecret,
-      // 端点由发现文档提供；这两个值只是占位，@fastify/oauth2 在 discovery
-      // 模式下会用发现文档里的实际端点覆盖。
+      // 这两个端点只是占位，discovery 模式下会被发现文档里的实际端点覆盖
       authorizeHost: settings.oauthOidcIssuer,
       authorizePath: "/authorize",
       tokenHost: settings.oauthOidcIssuer,

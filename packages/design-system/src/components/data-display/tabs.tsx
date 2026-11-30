@@ -11,8 +11,7 @@ export const TabsList = React.forwardRef<
   <TabsPrimitive.List
     ref={ref}
     className={cn(
-      // overflow-x-auto 是给窄屏准备的：后台的页签有九个，屏幕放不下时
-      // 由列表自己横向滚动，而不是把每个标签压成两个字宽。
+      // overflow-x-auto 给窄屏准备：页签放不下时列表横向滚动，不压扁标签
       "inline-flex w-full items-center gap-1 overflow-x-auto border-b border-border",
       className,
     )}
@@ -28,8 +27,7 @@ export const TabsTrigger = React.forwardRef<
   <TabsPrimitive.Trigger
     ref={ref}
     className={cn(
-      // shrink-0 与 whitespace-nowrap 配合列表的 overflow-x-auto：
-      // 放不下时标签保持原宽并滚动，而不是被压窄换行。
+      // shrink-0 + whitespace-nowrap 配合列表的 overflow-x-auto：放不下时保持原宽滚动，不换行
       "relative inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap px-3 text-xs font-medium press-flat text-muted-foreground hover:text-foreground data-[state=active]:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50 after:absolute after:inset-x-0 after:-bottom-px after:h-px after:bg-transparent data-[state=active]:after:bg-primary [&_svg]:size-3.5 [&_svg]:shrink-0",
       className,
     )}
