@@ -18,16 +18,11 @@ import type {
   SettingsImportResult,
   UserRole,
   SeriesMetric,
-  NotificationItem,
   ReportItem,
   ReportStatus,
   ReportsResponse,
-  NotificationsResponse,
-  SearchResponse,
-  SearchSort,
   SubscriptionMode,
   SubscriptionResponse,
-  UnreadCountResponse,
   PrivilegesResponse,
   PublicConfig,
   SiteSettingsResponse,
@@ -52,124 +47,6 @@ import type {
 } from "@/lib/types";
 
 
-/** 检索用 useInfiniteQuery：游标在服务端，第二页必须带上一页的 nextCursor */
-export interface SearchParams {
-  q: string;
-  board?: string;
-  tag?: string;
-  sort: SearchSort;
-  /** 作者 handle */
-  author?: string;
-  /** 时间范围 day / week / month / year，缺省不限 */
-  range?: string;
-  solvedOnly?: boolean;
-  enabled?: boolean;
-}
-
-export function useSearch(params: SearchParams) {
-  return useInfiniteQuery({
-    // 查询词进 queryKey：换一个词就是另一份结果，不能复用上一词的缓存。
-    queryKey: [
-      "search",
-      params.q,
-      params.board ?? "all",
-      params.tag ?? "all",
-      params.sort,
-      params.author ?? "",
-      params.range ?? "any",
-      params.solvedOnly ? "solved" : "all",
-    ],
-    enabled: (params.enabled ?? true) && params.q.trim().length > 0,
-    queryFn: async ({ pageParam }: { pageParam: string | undefined }) => {
-      const search = new URLSearchParams();
-      search.set("q", params.q);
-      search.set("sort", params.sort);
-      if (params.board) search.set("board", params.board);
-      if (params.tag) search.set("tag", params.tag);
-      if (params.author) search.set("author", params.author);
-      if (params.range) search.set("range", params.range);
-      if (params.solvedOnly) search.set("solved", "1");
-      if (pageParam) search.set("cursor", pageParam);
-      return apiGet<SearchResponse>(`/api/search?${search.toString()}`);
-    },
-    initialPageParam: undefined as string | undefined,
-    getNextPageParam: (lastPage: SearchResponse) => lastPage.nextCursor ?? undefined,
-  });
-}
-
-export function flattenSearch(pages: SearchResponse[] | undefined) {
-  if (!pages || pages.length === 0) return { results: [], users: [], hasMore: false };
-  const results = pages.flatMap((page) => page.results);
-  const users = pages[0]?.users ?? [];
-  return { results, users, hasMore: pages[pages.length - 1]?.nextCursor != null };
-}
-
-/* ---------- 通知 ---------- */
-
-export function useNotifications(filter: "all" | "unread", enabled = true) {
-  return useInfiniteQuery({
-    queryKey: ["notifications", filter],
-    // 未登录靠 enabled 关请求：hooks 必须在 early return 前调用，组件里不能写 if
-    enabled,
-    queryFn: async ({ pageParam }: { pageParam: string | undefined }) => {
-      const search = new URLSearchParams();
-      search.set("filter", filter);
-      search.set("limit", "20");
-      if (pageParam) search.set("cursor", pageParam);
-      return apiGet<NotificationsResponse>(`/api/notifications?${search.toString()}`);
-    },
-    initialPageParam: undefined as string | undefined,
-    getNextPageParam: (lastPage: NotificationsResponse) => lastPage.nextCursor ?? undefined,
-  });
-}
-
-export function flattenNotifications(pages: NotificationsResponse[] | undefined): {
-  items: NotificationItem[];
-  hasMore: boolean;
-  unread: number;
-} {
-  if (!pages || pages.length === 0) return { items: [], hasMore: false, unread: 0 };
-  return {
-    items: pages.flatMap((page) => page.notifications),
-    hasMore: pages[pages.length - 1]?.nextCursor != null,
-    // unread 取最后一页的值：它是服务端算的实时数，不是逐页累加的关系。
-    unread: pages[pages.length - 1]?.unread ?? 0,
-  };
-}
-
-/** 实时连接正常时不轮询；SSE 断开才退回 20 秒兜底 */
-export function useUnreadCount(enabled: boolean, realtimeConnected = false) {
-  return useQuery<UnreadCountResponse>({
-    queryKey: ["unread-count"],
-    queryFn: () => apiGet<UnreadCountResponse>("/api/notifications/unread-count"),
-    enabled,
-    /** SSE 连着时不轮询，断了才退回 20 秒轮询 */
-    refetchInterval: realtimeConnected ? false : 20_000,
-    staleTime: realtimeConnected ? 60_000 : 10_000,
-  });
-}
-
-export function useMarkRead() {
-  const queryClient = useQueryClient();
-  return useMutation<{ updated: number; unread: number }, unknown, string[]>({
-    mutationFn: (ids) => apiSend("POST", "/api/notifications/read", { ids }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["notifications"] });
-      void queryClient.invalidateQueries({ queryKey: ["unread-count"] });
-    },
-  });
-}
-
-export function useMarkAllRead() {
-  const queryClient = useQueryClient();
-  return useMutation<{ updated: number; unread: number }, unknown, void>({
-    mutationFn: () => apiSend("POST", "/api/notifications/read-all"),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["notifications"] });
-      void queryClient.invalidateQueries({ queryKey: ["unread-count"] });
-    },
-  });
-}
 
 /* ---------- 订阅 ---------- */
 

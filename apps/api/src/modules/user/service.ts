@@ -1,32 +1,12 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import type { ProfilePost, ProfileThread } from "@tiez/shared";
+import type { PublicProfile } from "@tiez/shared";
 import { db } from "../../db/client.ts";
 import { boards, posts, reactions, threads, users } from "../../db/schema.ts";
 import { notFound } from "../../lib/errors.ts";
 import { followCounts, isFollowing } from "../follow/routes.ts";
 
 /** 公开成员资料有意不返回 email：主页人人可看，邮箱只属于账号设置。 */
-export interface PublicProfile {
-  /** 会员编号，注册顺序，从 1 开始。对外唯一稳定的账号标识。 */
-  memberNo: number;
-  handle: string;
-  displayName: string;
-  bio: string | null;
-  avatarUrl: string | null;
-  role: string;
-  trustLevel: number;
-  createdAt: string;
-  lastSeenAt: string | null;
-  stats: {
-    threads: number;
-    posts: number;
-    receivedLikes: number;
-    followers: number;
-    following: number;
-  };
-  /** 当前登录者是否已关注此人；未登录或看自己时为 null。 */
-  viewerFollows: boolean | null;
-}
 
 export async function getProfile(handle: string, viewerId: string | null = null): Promise<PublicProfile> {
   const rows = await db

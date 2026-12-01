@@ -20,7 +20,7 @@ import {
 import { useLocation } from "preact-iso";
 import { Search } from "lucide-react";
 import { ApiError } from "@/lib/api";
-import { flattenSearch, useSearch } from "@/features/search/queries";
+import { flattenSearch, useSearch } from "@/features/search/search-queries";
 import { useBoards } from "@/features/threads/queries";
 import type { SearchResultItem, SearchSort } from "@/lib/types";
 

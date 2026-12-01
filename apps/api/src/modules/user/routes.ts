@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { and, ilike, ne, or } from "drizzle-orm";
+import type { ProfilePostsResponse, ProfileThreadsResponse, PublicProfile } from "@tiez/shared";
 import { db } from "../../db/client.ts";
 import { users } from "../../db/schema.ts";
 import { currentUser } from "../../lib/session.ts";
@@ -32,17 +33,17 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
   /** 公开资料。不需要登录：成员主页是社区的名片。 */
   app.get<{ Params: { handle: string } }>("/api/users/:handle", async (request) => {
     const viewer = await currentUser(request);
-    return getProfile(request.params.handle, viewer?.id ?? null);
+    return getProfile(request.params.handle, viewer?.id ?? null) satisfies Promise<PublicProfile>;
   });
 
   app.get<{ Params: { handle: string } }>("/api/users/:handle/threads", async (request) => {
     const threads = await getProfileThreads(request.params.handle);
-    return { threads };
+    return { threads } satisfies ProfileThreadsResponse;
   });
 
   app.get<{ Params: { handle: string } }>("/api/users/:handle/posts", async (request) => {
     const posts = await getProfilePosts(request.params.handle);
-    return { posts };
+    return { posts } satisfies ProfilePostsResponse;
   });
 
   /** 我的信任等级进度只给本人：读帖与停留是行为痕迹，公开页只展示等级本身。 */

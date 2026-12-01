@@ -186,3 +186,42 @@ export interface ProfilePost {
   createdAt: string;
   thread: { number: number; title: string };
 }
+
+export interface PublicProfile {
+  memberNo: number;
+  handle: string;
+  displayName: string;
+  bio: string | null;
+  avatarUrl: string | null;
+  role: string;
+  trustLevel: number;
+  createdAt: string;
+  lastSeenAt: string | null;
+  stats: {
+    threads: number;
+    posts: number;
+    receivedLikes: number;
+    followers: number;
+    following: number;
+  };
+  viewerFollows: boolean | null;
+}
+
+export interface FollowUser {
+  handle: string;
+  displayName: string;
+  avatarUrl: string | null;
+  followedAt: string;
+}
+
+export interface FollowListResponse {
+  users: FollowUser[];
+}
+
+export interface ProfileThreadsResponse {
+  threads: ProfileThread[];
+}
+
+export interface ProfilePostsResponse {
+  posts: ProfilePost[];
+}

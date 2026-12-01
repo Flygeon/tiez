@@ -227,6 +227,33 @@ describe("发现与玩法接口", () => {
     assert.equal(denied.statusCode, 403, "普通成员不能管理商品");
   });
 
+  test("购买邀请码商品后能在我的兑换码中找到", async () => {
+    const rows = await db.execute(sql`
+      insert into shop_items (slug, title, price, effect, is_active, sort_order)
+      values ('cm_invitation', '测试邀请码', 10, 'invitation_code', true, 101)
+      on conflict do nothing returning id
+    `);
+    const itemId = rows.rows[0]?.id;
+    assert.ok(itemId, "商品应插入成功");
+    await db.execute(sql`
+      insert into currency_accounts (user_id, currency_code, balance, total_earned, total_spent)
+      values (${accounts[0].id}, 'points', 500, 500, 0)
+      on conflict (user_id, currency_code) do update set balance = 500
+    `);
+
+    const bought = await write("cm_alice", "POST", "/api/shop/purchase", { itemId });
+    assert.equal(bought.statusCode, 200, bought.body);
+    const { code, effect } = JSON.parse(bought.body);
+    assert.equal(effect, "invitation_code");
+    assert.ok(code);
+
+    const mine = await readJson("cm_alice", "/api/shop/codes");
+    assert.ok(mine.codes.some((item) => item.code === code && item.effect === effect));
+
+    await db.execute(sql`delete from invitation_codes where code = ${code}`);
+    await db.execute(sql`delete from shop_items where slug = 'cm_invitation'`);
+  });
+
   test("兑换码商品：购买生成码，外部凭密钥核销一次，再来 409", async () => {
     // 直接建一件兑换码商品，并给买家充值
     const rows = await db.execute(sql`

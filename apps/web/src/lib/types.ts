@@ -13,9 +13,11 @@ export interface Board {
 }
 
 /** 已迁到 @tiez/shared 的接口类型：后端按同一份 satisfies 校验，这里只转出，别处照旧从 @/lib/types 引 */
-import type { ProfilePost, ProfileThread, ThreadKind, ThreadListItem } from "@tiez/shared";
+import type { ThreadKind, ThreadListItem } from "@tiez/shared";
 export type {
   ActivityItem,
+  FollowListResponse,
+  FollowUser,
   ActivityResponse,
   FollowTopicsResponse,
   LeaderboardEntry,
@@ -24,7 +26,10 @@ export type {
   NotifyPrefKind,
   NotifyPrefsResponse,
   ProfilePost,
+  ProfilePostsResponse,
   ProfileThread,
+  ProfileThreadsResponse,
+  PublicProfile,
   PushKeyResponse,
   ShopCodeItem,
   ShopEffect,
@@ -899,46 +904,6 @@ export interface MetricsSeries {
 
 /* ---------- 成员 ---------- */
 
-export interface PublicProfile {
-  /** 会员编号，注册顺序，从 1 开始。 */
-  memberNo: number;
-  handle: string;
-  displayName: string;
-  bio: string | null;
-  avatarUrl: string | null;
-  role: string;
-  trustLevel: number;
-  createdAt: string;
-  lastSeenAt: string | null;
-  stats: {
-    threads: number;
-    posts: number;
-    receivedLikes: number;
-    followers: number;
-    following: number;
-  };
-  /** 当前登录者是否已关注；未登录或看自己时为 null。 */
-  viewerFollows: boolean | null;
-}
-
-export interface FollowUser {
-  handle: string;
-  displayName: string;
-  avatarUrl: string | null;
-  followedAt: string;
-}
-
-export interface FollowListResponse {
-  users: FollowUser[];
-}
-
-export interface ProfileThreadsResponse {
-  threads: ProfileThread[];
-}
-
-export interface ProfilePostsResponse {
-  posts: ProfilePost[];
-}
 
 export interface MetricsBoards {
   boards: Array<{

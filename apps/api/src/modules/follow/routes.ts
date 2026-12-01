@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { and, asc, desc, eq, isNull, ne, sql } from "drizzle-orm";
-import type { FollowTopicsResponse } from "@tiez/shared";
+import type { FollowListResponse, FollowTopicsResponse } from "@tiez/shared";
 import { db } from "../../db/client.ts";
 import {
   boardFollows,
@@ -196,11 +196,11 @@ export async function followRoutes(app: FastifyInstance): Promise<void> {
 
   app.get<{ Params: { handle: string } }>("/api/users/:handle/followers", async (request) => {
     const userId = await findActiveUserId(request.params.handle);
-    return { users: await listFollowUsers(userId, "followers") };
+    return { users: await listFollowUsers(userId, "followers") } satisfies FollowListResponse;
   });
 
   app.get<{ Params: { handle: string } }>("/api/users/:handle/following", async (request) => {
     const userId = await findActiveUserId(request.params.handle);
-    return { users: await listFollowUsers(userId, "following") };
+    return { users: await listFollowUsers(userId, "following") } satisfies FollowListResponse;
   });
 }

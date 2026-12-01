@@ -15,12 +15,7 @@ import {
 import { useLocation } from "preact-iso";
 import { ApiError } from "@/lib/api";
 import { useSession } from "@/features/auth/session";
-import {
-  flattenNotifications,
-  useMarkAllRead,
-  useMarkRead,
-  useNotifications,
-} from "@/features/search/queries";
+import { flattenNotifications, useMarkAllRead, useMarkRead, useNotifications } from "@/features/notifications/queries";
 import type { NotificationItem, NotifyKind } from "@/lib/types";
 import { ProfileLink } from "./profile-link";
 
